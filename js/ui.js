@@ -620,7 +620,7 @@ export function renderInvestmentFunds(state, onSelectFund) {
         ? 'Rend. anual est.'
         : f.category === 'mercadoDinero'
         ? 'TNA hoy'
-        : 'Anualizado (30d/1a)';
+        : 'Rindió en 12 meses';
       return `<article class="card p-4 sm:p-5 flex flex-col justify-between ${
         isSelected ? 'rank-best' : ''
       }">
@@ -734,6 +734,19 @@ export function renderInvestmentSimulator(state, onSelectFund) {
   const idleReal =
     monthlyInf > 0 ? amount / Math.pow(1 + monthlyInf, months) : amount;
   const idleLoss = amount - idleReal;
+  // lo invertido, también descontando inflación
+  const realAmount = finalAmount / Math.pow(1 + Math.max(monthlyInf, 0), months);
+  const isMM = fund.category === 'mercadoDinero';
+  const extra =
+    monthlyInf > 0
+      ? `<p>En plata de hoy, tu total equivale a <b>${fmtMoney(realAmount, currency)}</b>: ${
+          realAmount >= amount ? 'le ganás a la inflación' : 'perdés poder de compra, aunque menos que dejándola quieta'
+        }.</p>`
+      : '';
+  const perDay = amount * (Math.pow(1 + fund.estAnnual, 1 / 365) - 1);
+  const risk = isMM
+    ? `<p>Ganancia aproximada: <b>${fmtMoney(perDay, currency)}</b> por día y <b>${fmtMoney(amount * fund.estMonthly, currency)}</b> por mes, si la tasa no cambia.</p>`
+    : `<p>Puede bajar. Por ejemplo, con una caída del 10% tendrías <b>${fmtMoney(amount * 0.9, currency)}</b>.</p>`;
 
   out.innerHTML = `
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
@@ -758,13 +771,15 @@ export function renderInvestmentSimulator(state, onSelectFund) {
       </div>
     </div>
 
+    <div class="card-subtle p-4 mb-4 text-sm text-ink space-y-1">${extra}${risk}</div>
+
     <div class="chart-box">
       <canvas id="chart-inv-sim"></canvas>
     </div>
 
     <p class="text-xs text-mute mt-3 leading-relaxed">
       Proyección calculada con el rendimiento ${
-        fund.category === 'mercadoDinero' ? 'diario anualizado actual' : 'histórico reciente'
+        fund.category === 'mercadoDinero' ? 'diario anualizado actual' : 'real de los últimos 12 meses'
       } de <b>${esc(fund.base)}</b> (${isUsd ? pct2(fund.estAnnual) : pct(fund.estAnnual)} anual est.). Los rendimientos pasados no garantizan resultados futuros.
     </p>`;
 

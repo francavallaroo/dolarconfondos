@@ -421,6 +421,8 @@ function buildCategoryFunds({
   for (const x of latest) {
     const raw = String(x.fondo || '').trim();
     if (!raw) continue;
+    // los bonos largos se mueven demasiado para un perfil moderado
+    if (category === 'rentaFija' && /larg/i.test(x.horizonte || '')) continue;
     const isUsd = isUsdFund(raw);
     if (wantUsd !== isUsd) continue;
     if (!isFreshEntry(x, latestDate, 14)) continue;
@@ -450,12 +452,8 @@ function buildCategoryFunds({
     let estAnnual = null;
     if (category === 'mercadoDinero' && tna != null && tna > 0 && tna < 2) {
       estAnnual = tna;
-    } else if (r30 != null && r30 > -0.6 && r30 < 0.8) {
-      estAnnual = Math.pow(1 + r30, 12) - 1;
-    } else if (r365 != null && r365 > -0.8 && r365 < 4) {
-      estAnnual = r365;
-    } else if (tna != null) {
-      estAnnual = tna;
+    } else if (category !== 'mercadoDinero' && r365 != null && r365 > -0.8 && r365 < 4) {
+      estAnnual = r365; // solo 12 meses reales: nunca anualizar un mes suelto
     }
 
     if (estAnnual == null || estAnnual < minTna || estAnnual > maxTna) continue;
@@ -527,7 +525,7 @@ const RISK_CATEGORIES = {
 };
 
 export async function fetchInvestmentFunds({ currency, risk, force = false }) {
-  const cacheKey = `inv_${currency}_${risk}`;
+  const cacheKey = `inv2_${currency}_${risk}`;
   if (!force) {
     const hit = getCached(cacheKey);
     if (hit && Array.isArray(hit.data)) {
