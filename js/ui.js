@@ -610,8 +610,19 @@ export function renderInvestmentFunds(state, onSelectFund) {
     : `${funds.length} fondos`;
 
   const isUsd = currency === 'USD';
+  // Destacados: los 3 de mayor patrimonio entre administradoras conocidas
+  const KNOWN = /adcap|balanz|galicia|fima|santander|superfondo|bbva|fba|macro|pionero|icbc|alpha|mercado fondo|cocos/i;
+  const starred = new Set(
+    funds
+      .filter((f) => KNOWN.test(`${f.manager} ${f.base}`))
+      .sort((a, b) => b.pat - a.pat)
+      .slice(0, 3)
+      .map((f) => f.key)
+  );
+
   listEl.innerHTML = funds
     .map((f) => {
+      const isStar = starred.has(f.key);
       const isSelected = f.key === selectedKey;
       const annualVal = f.estAnnual;
       const monthlyVal = f.estMonthly;
@@ -623,8 +634,9 @@ export function renderInvestmentFunds(state, onSelectFund) {
         : 'Rindió en 12 meses';
       return `<article class="card p-4 sm:p-5 flex flex-col justify-between ${
         isSelected ? 'rank-best' : ''
-      }">
+      }"${isStar ? ' style="border:2px solid #f59e0b"' : ''}>
         <div>
+          ${isStar ? '<p class="text-xs font-bold text-amber-600 dark:text-amber-400 mb-2">⭐ Grande y conocido <span class="font-normal text-mute">(por patrimonio y administradora; no asegura más rendimiento ni menos riesgo)</span></p>' : ''}
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <span class="inline-block text-[11px] font-bold badge-muted rounded-full px-2 py-0.5 mb-1.5">${esc(f.manager)}</span>
