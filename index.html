@@ -164,6 +164,34 @@
           <span class="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">3</span>
           <h2 class="text-lg sm:text-xl font-extrabold text-ink">Elegí tu nivel de riesgo</h2>
         </div>
+        <div class="card-subtle p-4 mb-4">
+          <p class="font-bold text-ink text-sm mb-1">Antes de invertir</p>
+          <p class="text-sm text-mute mb-3">Separá plata para imprevistos (como referencia, de 3 a 6 meses de gastos). Si debés el saldo de la tarjeta, suele convenir pagarlo primero.</p>
+          <p class="font-bold text-ink text-sm mb-2">¿Cuándo vas a necesitar esta plata?</p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="chip px-3.5 py-2 rounded-full text-sm font-semibold" data-plazo="corto">En menos de un mes</button>
+            <button type="button" class="chip px-3.5 py-2 rounded-full text-sm font-semibold" data-plazo="medio">Entre 1 y 12 meses</button>
+            <button type="button" class="chip px-3.5 py-2 rounded-full text-sm font-semibold" data-plazo="largo">En más de un año</button>
+          </div>
+          <p id="plazo-msg" class="text-sm text-ink mt-3" aria-live="polite"></p>
+        </div>
+        <script>
+          (() => {
+            const P = {
+              corto: ['bajo', 30, 'Te conviene riesgo bajo: no hay tiempo para recuperarte de una caída.'],
+              medio: ['bajo', 180, 'Empezá por riesgo bajo. El moderado puede rendir más, pero también bajar justo cuando necesites la plata.'],
+              largo: ['moderado', 365, 'Podés mirar los tres niveles. Te muestro el moderado; el alto solo si tolerás ver caídas fuertes.'],
+            };
+            const all = document.querySelectorAll('[data-plazo]');
+            all.forEach((btn) => btn.addEventListener('click', () => {
+              const [risk, days, msg] = P[btn.dataset.plazo];
+              all.forEach((x) => x.classList.toggle('is-active', x === btn));
+              document.getElementById('plazo-msg').textContent = msg;
+              document.querySelector(`[data-inv-h="${days}"]`)?.click();
+              document.querySelector(`#inv-risk-tabs [data-risk="${risk}"]`)?.click();
+            }));
+          })();
+        </script>
         <p class="text-sm text-mute mb-4">Tocá cada nivel para entender en palabras simples en qué invierte y cuánto tiempo conviene dejar la plata.</p>
 
         <div id="inv-risk-tabs" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4"></div>
