@@ -277,7 +277,7 @@ export function renderCalcSourceOptions(state) {
   if (!sel) return;
   const current = state.dollar.calcSource;
   const opts = [
-    `<option value="best">Mejor opción abierta (ComparaDólar)</option>`,
+    `<option value="best">Mejor opción abierta (${esc(KINDS[state.dollar.kind] || 'Todas')})</option>`,
     ...REF_DOLLARS.map(([k, label]) => {
       const ref = state.dollar.freshRefs.find((r) => r.casa === k);
       return ref ? `<option value="${k}">Dólar ${label} (${ars(ref.venta)})</option>` : '';
@@ -604,27 +604,39 @@ export function renderInvestmentFunds(state, onSelectFund) {
     return;
   }
 
-  const latestDate = funds[0]?.fecha;
+  const latestDate = funds.reduce(
+    (max, f) => (f.fecha && f.fecha > max ? f.fecha : max),
+    ''
+  );
   metaEl.textContent = latestDate
     ? `Mostrando ${funds.length} fondos · Datos al ${latestDate}`
     : `${funds.length} fondos`;
 
   const isUsd = currency === 'USD';
+  // Destacados: los 3 de mayor patrimonio entre administradoras conocidas
+  const KNOWN = /adcap|balanz|galicia|fima|santander|superfondo|bbva|fba|macro|pionero|icbc|alpha|mercado fondo|cocos/i;
+  const starred = new Set(
+    funds
+      .filter((f) => KNOWN.test(`${f.manager} ${f.base}`))
+      .sort((a, b) => b.pat - a.pat)
+      .slice(0, 3)
+      .map((f) => f.key)
+  );
+
   listEl.innerHTML = funds
     .map((f) => {
+      const isStar = starred.has(f.key);
       const isSelected = f.key === selectedKey;
       const annualVal = f.estAnnual;
       const monthlyVal = f.estMonthly;
       const isNeg = annualVal < 0;
-      const rateLabel = isUsd
-        ? 'Rend. anual est.'
-        : f.category === 'mercadoDinero'
-        ? 'TNA hoy'
-        : 'Anualizado (30d/1a)';
+      const rateLabel =
+        f.category === 'mercadoDinero' ? 'TNA hoy' : 'Rindió en 12 meses';
       return `<article class="card p-4 sm:p-5 flex flex-col justify-between ${
         isSelected ? 'rank-best' : ''
       }">
         <div>
+          ${isStar ? '<p class="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mb-2">⭐ Administradora grande y conocida <span class="font-normal text-mute">(no asegura más rendimiento)</span></p>' : ''}
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <span class="inline-block text-[11px] font-bold badge-muted rounded-full px-2 py-0.5 mb-1.5">${esc(f.manager)}</span>
@@ -720,9 +732,13 @@ export function renderInvestmentSimulator(state, onSelectFund) {
   sel.value = fund.key;
   sel.onchange = () => onSelectFund(sel.value, false);
 
+  const isMM = fund.category === 'mercadoDinero';
   const years = horizon / 365;
   const months = horizon / 30;
-  const finalAmount = amount * Math.pow(1 + Math.max(fund.estAnnual, -0.95), years);
+  // Para Money Market, estAnnual es TNA (capitaliza diario); para otros FCIs, es rendimiento anual efectivo pasado (12m)
+  const finalAmount = isMM
+    ? amount * Math.pow(1 + Math.max(fund.estAnnual, -0.95) / 365, horizon)
+    : amount * Math.pow(1 + Math.max(fund.estAnnual, -0.95), years);
   const gain = finalAmount - amount;
   const gainPct = amount > 0 ? gain / amount : 0;
 
@@ -734,6 +750,20 @@ export function renderInvestmentSimulator(state, onSelectFund) {
   const idleReal =
     monthlyInf > 0 ? amount / Math.pow(1 + monthlyInf, months) : amount;
   const idleLoss = amount - idleReal;
+  // lo invertido, también descontando inflación
+  const realAmount = finalAmount / Math.pow(1 + Math.max(monthlyInf, 0), months);
+  const extra =
+    monthlyInf > 0
+      ? `<p>En plata de hoy, tu total equivale a <b>${fmtMoney(realAmount, currency)}</b>: ${
+          realAmount >= amount ? 'le ganás a la inflación' : 'perdés poder de compra, aunque menos que dejándola quieta'
+        } <span class="text-xs text-mute">(proyectando la última inflación mensual)</span>.</p>`
+      : '';
+  const perDay = isMM ? amount * (fund.estAnnual / 365) : amount * (Math.pow(1 + fund.estAnnual, 1 / 365) - 1);
+  const ddPct = state.inv.risk === 'alto' ? 0.15 : 0.04;
+  const ddLabel = state.inv.risk === 'alto' ? '15%' : '4%';
+  const risk = isMM
+    ? `<p>Ganancia aproximada: <b>${fmtMoney(perDay, currency)}</b> por día y <b>${fmtMoney(amount * fund.estMonthly, currency)}</b> por mes, si la tasa no cambia.</p>`
+    : `<p>Puede bajar en el corto plazo. Por ejemplo, ante una caída del ${ddLabel} verías <b>${fmtMoney(amount * (1 - ddPct), currency)}</b>.</p>`;
 
   out.innerHTML = `
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
@@ -758,13 +788,15 @@ export function renderInvestmentSimulator(state, onSelectFund) {
       </div>
     </div>
 
+    <div class="card-subtle p-4 mb-4 text-sm text-ink space-y-1">${extra}${risk}</div>
+
     <div class="chart-box">
       <canvas id="chart-inv-sim"></canvas>
     </div>
 
     <p class="text-xs text-mute mt-3 leading-relaxed">
       Proyección calculada con el rendimiento ${
-        fund.category === 'mercadoDinero' ? 'diario anualizado actual' : 'histórico reciente'
+        fund.category === 'mercadoDinero' ? 'diario anualizado actual' : 'real de los últimos 12 meses'
       } de <b>${esc(fund.base)}</b> (${isUsd ? pct2(fund.estAnnual) : pct(fund.estAnnual)} anual est.). Los rendimientos pasados no garantizan resultados futuros.
     </p>`;
 
@@ -776,6 +808,465 @@ export function renderInvestmentSimulator(state, onSelectFund) {
       fundName: fund.base,
       fundAnnualRate: fund.estAnnual,
       monthlyInflation: monthlyInf,
+      isTna: isMM,
     });
   }
+}
+
+/* ==========================================================
+   COMPARADOR: ¿Dónde rinde más tu plata hoy?
+   (Money Market vs Caución vs Plazo Fijo vs LECAP vs Bono CER)
+   ========================================================== */
+function pickBestCaucion(list, targetDays) {
+  if (!list || !list.length) return null;
+  // Priorizar plazos con volumen razonable para evitar puntas atípicas (ej. 120d con $3M al 13%)
+  const liquid = list.filter((c) => c.monto > 0 && c.plazo <= 60);
+  const pool = liquid.length ? liquid : list;
+  // Elegir el plazo más cercano que no exceda mucho el horizonte
+  return [...pool].sort((a, b) => {
+    const da = Math.abs(a.plazo - targetDays);
+    const db = Math.abs(b.plazo - targetDays);
+    if (da !== db) return da - db;
+    return b.monto - a.monto;
+  })[0];
+}
+
+function pickBestLetra(list, targetDays) {
+  if (!list || !list.length) return null;
+  // Preferir la letra más cercana al plazo elegido (o la más larga disponible si el horizonte > max)
+  return [...list].sort(
+    (a, b) => Math.abs(a.days - targetDays) - Math.abs(b.days - targetDays)
+  )[0];
+}
+
+function pickBestCer(list, targetDays) {
+  if (!list || !list.length) return null;
+  const liquid = list.filter((b) => b.volume >= 500000);
+  const pool = liquid.length ? liquid : list;
+  return [...pool].sort(
+    (a, b) => Math.abs(a.days - targetDays) - Math.abs(b.days - targetDays)
+  )[0];
+}
+
+function formatShortDate(iso) {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1].slice(2)}`;
+}
+
+function feeLabel(fee) {
+  if (fee === 0) return '0%';
+  return pct2(fee).replace(',00%', '%');
+}
+
+export function renderAlternativesComparator(state, { onChangeHorizon, onChangeFee }) {
+  const out = $('inv-compare-out');
+  const metaEl = $('inv-compare-meta');
+  const horEl = $('inv-cmp-horizons');
+  const feeEl = $('inv-cmp-fees');
+  if (!out || !horEl || !feeEl) return;
+
+  const { currency, amountArs, amountUsd, horizon, inflation, funds, alycFee, alternatives } =
+    state.inv;
+  const isUsd = currency === 'USD';
+  const amount = isUsd ? amountUsd : amountArs;
+
+  // Controles de plazo
+  const horizons = [30, 90, 180, 365];
+  horEl.innerHTML = horizons
+    .map(
+      (h) =>
+        `<button type="button" data-cmp-h="${h}" class="chip px-3 py-1.5 rounded-full text-xs sm:text-sm font-semibold ${
+          horizon === h ? 'is-active' : ''
+        }">${h === 365 ? '1 año' : `${h} días`}</button>`
+    )
+    .join('');
+  horEl.querySelectorAll('button').forEach((btn) => {
+    btn.onclick = () => onChangeHorizon(+btn.dataset.cmpH);
+  });
+
+  // Controles de comisión ALyC
+  const fees = [0, 0.0025, 0.005];
+  feeEl.innerHTML = fees
+    .map(
+      (f) =>
+        `<button type="button" data-cmp-fee="${f}" class="chip px-3 py-1.5 rounded-full text-xs font-semibold ${
+          Math.abs(alycFee - f) < 1e-6 ? 'is-active' : ''
+        }">${f === 0 ? '0%' : pct2(f).replace(',00%', '%')}</button>`
+    )
+    .join('');
+  feeEl.querySelectorAll('button').forEach((btn) => {
+    btn.onclick = () => onChangeFee(parseFloat(btn.dataset.cmpFee));
+  });
+
+  if (!alternatives) {
+    if (metaEl) metaEl.textContent = 'Cargando tasas reales...';
+    out.innerHTML =
+      '<div class="sk h-24 mb-3"></div><div class="sk h-20 mb-2"></div><div class="sk h-20"></div>';
+    return;
+  }
+
+  if (metaEl) {
+    metaEl.textContent = alternatives.updatedAt
+      ? `Datos reales al ${formatDateShort(alternatives.updatedAt)}`
+      : 'Datos en vivo (ArgentinaDatos)';
+  }
+
+  if (!(amount > 0)) {
+    out.innerHTML =
+      '<p class="text-sm text-mute">Ingresá un monto en el paso 1 para calcular cuánto te deja cada opción.</p>';
+    return;
+  }
+
+  const rows = [];
+  const hLabel = horizon === 365 ? '1 año' : `${horizon} días`;
+
+  if (!isUsd) {
+    // 1. Money Market / Billetera virtual
+    const mm = alternatives.bestMmArs;
+    if (mm && mm.tna > 0) {
+      const finalGross = amount * Math.pow(1 + mm.tna / 365, horizon);
+      rows.push({
+        id: 'mm',
+        name: 'Billetera / FCI Money Market',
+        sub: `${mm.brand || mm.base} · TNA ${pct2(mm.tna)}`,
+        where: 'App / banco',
+        liq: 'T+0 (inmediata)',
+        risk: 'Muy bajo',
+        riskClass: 'badge-em',
+        needsAlyc: false,
+        feeTotal: 0,
+        finalNet: finalGross,
+        gainNet: finalGross - amount,
+        note: 'Podés retirar cuando quieras sin penalidad. Ideal para imprevistos o plazos cortos.',
+      });
+    }
+
+    // 2. Caución bursátil ARS
+    const cauc = pickBestCaucion(alternatives.caucionesArs, horizon);
+    if (cauc && cauc.tna > 0) {
+      // Costo de ALyC anualizado típico en caución es bajo (~0.1%-0.2% por colocación de 30d o proporcional)
+      // Para ser transparentes, cobramos la comisión elegida sobre cada colocación de hasta 30 días, tope razonable
+      const rolls = Math.max(1, Math.round(horizon / cauc.plazo));
+      const grossFactor = Math.pow(1 + (cauc.tna * cauc.plazo) / 365, horizon / cauc.plazo);
+      // Muchas ALyCs cobran comisión mínima o proporcional al plazo; si usuario elige 0.25%/0.5%, aplicamos una vez por operación si rollover <= 2
+      const feeRatio = alycFee > 0 ? Math.min(alycFee * (horizon <= 35 ? 1 : rolls * 0.5), 0.02) : 0;
+      const feePesos = amount * feeRatio;
+      const finalGross = amount * grossFactor;
+      const finalNet = finalGross - feePesos;
+      rows.push({
+        id: 'caucion',
+        name: `Caución bursátil (${cauc.plazo}d)`,
+        sub: `TNA ${pct2(cauc.tna)} · Vence ${formatShortDate(cauc.fechaVencimiento)}`,
+        where: 'ALyC (broker)',
+        liq: `Al vencimiento (${cauc.plazo}d)`,
+        risk: 'Muy bajo',
+        riskClass: 'badge-em',
+        needsAlyc: true,
+        feeTotal: feePesos,
+        finalNet,
+        gainNet: finalNet - amount,
+        note: 'Es como un "plazo fijo bursátil" garantizado por BYMA. Ojo: si renovás muchas veces, la comisión de la ALyC pesa más.',
+      });
+    }
+
+    // 3. Plazo Fijo bancario (mejor tasa)
+    const pf = alternatives.bestPf;
+    if (pf && pf.tna > 0) {
+      const fullMonths = Math.floor(horizon / 30);
+      const remDays = horizon % 30;
+      const finalGross =
+        amount *
+        Math.pow(1 + (pf.tna * 30) / 365, fullMonths) *
+        (1 + (pf.tna * remDays) / 365);
+      rows.push({
+        id: 'pf',
+        name: 'Plazo Fijo bancario',
+        sub: `${pf.name} · TNA ${pct2(pf.tna)}`,
+        where: 'Homebanking',
+        liq: 'Inmovilizado 30 días',
+        risk: 'Bajo',
+        riskClass: 'badge-sky',
+        needsAlyc: false,
+        feeTotal: 0,
+        finalNet: finalGross,
+        gainNet: finalGross - amount,
+        note: 'Tasa fija sin comisiones ni cuenta comitente, pero no podés sacar la plata antes de los 30 días.',
+      });
+    }
+
+    // 4. LECAP / BONCAP más cercana al horizonte
+    const letra = pickBestLetra(alternatives.letras, horizon);
+    if (letra) {
+      const holdsToMaturity = letra.days <= horizon + 7;
+      // Si vence dentro del plazo, solo paga comisión de entrada (compra); si vende antes, compra + venta
+      const feeCount = holdsToMaturity ? 1 : 2;
+      const feePesos = amount * alycFee * feeCount;
+      const finalGross = amount * Math.pow(1 + letra.tea, horizon / 365);
+      const finalNet = finalGross - feePesos;
+      rows.push({
+        id: 'lecap',
+        name: `LECAP / BONCAP ${letra.ticker}`,
+        sub: `TNA ${pct2(letra.tna)} · TEA ${pct2(letra.tea)} · Vence ${formatShortDate(letra.maturity)} (${letra.days}d)`,
+        where: 'ALyC (broker)',
+        liq: 'T+1 (si vendés antes)',
+        risk: holdsToMaturity ? 'Bajo (a vencimiento)' : 'Bajo-Medio',
+        riskClass: holdsToMaturity ? 'badge-sky' : 'badge-muted',
+        needsAlyc: true,
+        feeTotal: feePesos,
+        finalNet,
+        gainNet: finalNet - amount,
+        note: holdsToMaturity
+          ? `Si la mantenés hasta el ${formatShortDate(letra.maturity)}, la tasa es fija. Comisión contada: compra (${feeLabel(alycFee)}).`
+          : `Vence en ${letra.days}d (después de tu plazo). Si salís antes, su precio puede subir o bajar. Comisión contada: ida y vuelta.`,
+      });
+    }
+
+    // 5. Bono CER (referencia para cubrirse de inflación)
+    const cer = pickBestCer(alternatives.bonosCer, horizon);
+    if (cer) {
+      const monthlyInf = inflation ? inflation.monthlyRate : 0.015;
+      const annualInf = Math.pow(1 + monthlyInf, 12) - 1;
+      const estAnnual = (1 + annualInf) * (1 + cer.tirReal) - 1;
+      const feePesos = amount * alycFee * (cer.days <= horizon + 7 ? 1 : 2);
+      const finalGross = amount * Math.pow(1 + estAnnual, horizon / 365);
+      const finalNet = finalGross - feePesos;
+      rows.push({
+        id: 'cer',
+        name: `Bono CER ${cer.ticker}`,
+        sub: `Inflación + ${pct2(cer.tirReal)} TIR real · Vence ${formatShortDate(cer.maturity)}`,
+        where: 'ALyC (broker)',
+        liq: 'T+1 (precio varía)',
+        risk: 'Moderado',
+        riskClass: 'badge-muted',
+        needsAlyc: true,
+        feeTotal: feePesos,
+        finalNet,
+        gainNet: finalNet - amount,
+        note: `Estimado suponiendo que la inflación siga en ${pct(monthlyInf)}/mes. No es tasa fija: conviene si creés que la inflación va a subir.`,
+      });
+    }
+  } else {
+    // USD
+    const caucUsd = pickBestCaucion(alternatives.caucionesUsd, horizon);
+    if (caucUsd && caucUsd.tna > 0) {
+      const feeRatio = alycFee > 0 ? Math.min(alycFee, 0.01) : 0;
+      const feeUsd = amount * feeRatio;
+      const finalGross = amount * Math.pow(1 + caucUsd.tna / 365, horizon);
+      const finalNet = finalGross - feeUsd;
+      rows.push({
+        id: 'caucion-usd',
+        name: `Caución en USD (${caucUsd.plazo}d)`,
+        sub: `TNA ${pct2(caucUsd.tna)} · Vence ${formatShortDate(caucUsd.fechaVencimiento)}`,
+        where: 'ALyC (broker)',
+        liq: `Al vencimiento (${caucUsd.plazo}d)`,
+        risk: 'Muy bajo',
+        riskClass: 'badge-em',
+        needsAlyc: true,
+        feeTotal: feeUsd,
+        finalNet,
+        gainNet: finalNet - amount,
+        note: 'Colocás tus dólares a tasa fija en la bolsa con garantía de BYMA. En plazos cortos la comisión puede comerse la ganancia.',
+      });
+    }
+
+    const mmUsd = (funds || []).find((f) => f.currency === 'USD' && f.estAnnual > 0);
+    if (mmUsd) {
+      const finalNet =
+        mmUsd.category === 'mercadoDinero'
+          ? amount * Math.pow(1 + mmUsd.estAnnual / 365, horizon)
+          : amount * Math.pow(1 + mmUsd.estAnnual, horizon / 365);
+      rows.push({
+        id: 'fci-usd',
+        name: `${mmUsd.manager} · ${mmUsd.base}`,
+        sub:
+          mmUsd.category === 'mercadoDinero'
+            ? `TNA ${pct2(mmUsd.estAnnual)}`
+            : `Rindió ${pct2(mmUsd.estAnnual)} en 12m`,
+        where: 'App / ALyC / banco',
+        liq: mmUsd.rescue,
+        risk: mmUsd.category === 'mercadoDinero' ? 'Muy bajo' : 'Moderado',
+        riskClass: mmUsd.category === 'mercadoDinero' ? 'badge-em' : 'badge-sky',
+        needsAlyc: false,
+        feeTotal: 0,
+        finalNet,
+        gainNet: finalNet - amount,
+        note: 'Alternativa simple sin comprar bonos sueltos; revisá si el fondo es de liquidez (T+0/T+1) o renta fija (más variación).',
+      });
+    }
+
+    rows.push({
+      id: 'idle-usd',
+      name: 'Dólares quietos (sin invertir)',
+      sub: `Inflación EE.UU. est. ~${pct(USD_ANNUAL_INFLATION_EST)} anual`,
+      where: 'Caja / colchón',
+      liq: 'Inmediata',
+      risk: 'Pierde poder de compra',
+      riskClass: 'badge-muted',
+      needsAlyc: false,
+      feeTotal: 0,
+      finalNet: amount,
+      gainNet: 0,
+      note: 'No baja el número de billetes, pero perdés rendimiento frente a un fondo o caución.',
+    });
+  }
+
+  rows.sort((a, b) => b.gainNet - a.gainNet);
+  const winner = rows[0];
+  const mmRow = rows.find((r) => r.id === 'mm');
+
+  // Veredicto práctico y razonable en criollo
+  let verdictHtml = '';
+  if (!isUsd && winner) {
+    const diffVsMm = mmRow ? winner.gainNet - mmRow.gainNet : 0;
+    const isShort = horizon <= 30;
+    let tip = '';
+    if (isShort && winner.needsAlyc && diffVsMm < amount * 0.004) {
+      tip = `Para solo ${hLabel}, la diferencia neta frente a una billetera virtual es chica (~${fmtMoney(Math.max(diffVsMm, 0), currency)}). Si no tenés cuenta en una ALyC, quedarte en un Money Market T+0 es más simple y práctico.`;
+    } else if (winner.id === 'lecap') {
+      tip = `Si no vas a necesitar la plata antes del vencimiento, la LECAP suele rendir más que el Plazo Fijo y te deja salir si pasa algo (asumiendo posible variación de precio).`;
+    } else if (winner.id === 'cer') {
+      tip = `El Bono CER lidera solo si la inflación se mantiene o sube. Si creés que la inflación va a seguir bajando, compará primero contra LECAP o Plazo Fijo.`;
+    } else if (winner.id === 'mm') {
+      tip = `Hoy con tu comisión de ALyC (${feeLabel(alycFee)}) y plazo (${hLabel}), un Money Market T+0 compite mano a mano sin trabar tu plata.`;
+    } else {
+      tip = `Revisá siempre cuánto tiempo podés inmovilizar el dinero antes de elegir.`;
+    }
+
+    verdictHtml = `
+      <div class="card-em p-4 sm:p-5 mb-4">
+        <div class="text-xs font-bold uppercase tracking-wide text-em mb-1">Qué haría yo con ${fmtMoney(amount, currency)} a ${hLabel}</div>
+        <p class="text-sm sm:text-base text-ink leading-relaxed">
+          La opción que más ganancia neta proyecta hoy es <b>${esc(winner.name)}</b>:
+          <b class="text-em num">+${fmtMoney(winner.gainNet, currency)}</b>
+          (total estimado <b class="num">${fmtMoney(winner.finalNet, currency)}</b>${
+            winner.feeTotal > 0 ? `, ya descontando ${fmtMoney(winner.feeTotal, currency)} de comisión` : ''
+          }).
+        </p>
+        <p class="text-sm text-ink-2 mt-2 leading-relaxed">💡 ${tip}</p>
+      </div>`;
+  } else if (isUsd && winner) {
+    verdictHtml = `
+      <div class="card-em p-4 sm:p-5 mb-4">
+        <div class="text-xs font-bold uppercase tracking-wide text-em mb-1">Tus ${fmtMoney(amount, currency)} a ${hLabel}</div>
+        <p class="text-sm text-ink leading-relaxed">
+          Hoy la alternativa más rendidora mostrada es <b>${esc(winner.name)}</b> (<b class="text-em num">+${fmtMoney(winner.gainNet, currency)}</b> estimados).
+          Recordá que en dólares las tasas son más bajas que en pesos: en plazos cortos o montos chicos, las comisiones de ALyC pesan mucho.
+        </p>
+      </div>`;
+  }
+
+  // Tarjetas/filas comparativas
+  const cardsHtml = rows
+    .map((r, i) => {
+      const isTop = i === 0 && r.gainNet > 0;
+      const pctGain = amount > 0 ? r.gainNet / amount : 0;
+      return `<article class="card p-4 ${isTop ? 'rank-best' : ''}">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0 grow">
+            <div class="flex flex-wrap items-center gap-1.5 mb-1">
+              ${isTop ? '<span class="text-[11px] font-bold badge-em rounded-full px-2 py-0.5">Mayor ganancia neta</span>' : ''}
+              <span class="text-[11px] font-semibold ${r.riskClass} rounded-full px-2 py-0.5">Riesgo: ${esc(r.risk)}</span>
+              <span class="text-[11px] font-semibold badge-muted rounded-full px-2 py-0.5">${esc(r.where)}</span>
+            </div>
+            <h3 class="font-bold text-base text-ink">${esc(r.name)}</h3>
+            <p class="text-xs text-mute mt-0.5 num">${esc(r.sub)} · Liquidez: ${esc(r.liq)}</p>
+          </div>
+          <div class="text-right shrink-0">
+            <div class="text-xl font-extrabold num ${r.gainNet > 0 ? 'text-em' : 'text-mute'}">${
+              r.gainNet >= 0 ? '+' : ''
+            }${fmtMoney(r.gainNet, currency)}</div>
+            <div class="text-xs text-mute num">${r.gainNet >= 0 ? '+' : ''}${pct2(pctGain)} en ${hLabel}</div>
+            ${
+              r.feeTotal > 0
+                ? `<div class="text-[11px] text-amber-600 dark:text-amber-400 num">Comisión est.: −${fmtMoney(r.feeTotal, currency)}</div>`
+                : `<div class="text-[11px] text-mute">Sin comisión</div>`
+            }
+          </div>
+        </div>
+        <p class="text-xs text-ink-2 mt-2.5 leading-relaxed">${esc(r.note)}</p>
+      </article>`;
+    })
+    .join('');
+
+  // Tablas desplegables de referencia en vivo (LECAPs + Cauciones)
+  let extrasHtml = '';
+  if (!isUsd && (alternatives.letras.length || alternatives.caucionesArs.length)) {
+    const letrasRows = alternatives.letras
+      .slice(0, 8)
+      .map(
+        (l) => `<tr class="border-t border-line">
+          <td class="py-2 pr-2 font-bold text-ink">${esc(l.ticker)}</td>
+          <td class="py-2 px-2 text-mute num">${formatShortDate(l.maturity)} (${l.days}d)</td>
+          <td class="py-2 px-2 text-right font-semibold text-em num">${pct2(l.tna)}</td>
+          <td class="py-2 pl-2 text-right text-ink-2 num">${pct2(l.tea)}</td>
+        </tr>`
+      )
+      .join('');
+
+    const caucRows = alternatives.caucionesArs
+      .filter((c) => c.plazo <= 60)
+      .slice(0, 6)
+      .map(
+        (c) => `<tr class="border-t border-line">
+          <td class="py-2 pr-2 font-bold text-ink">${c.plazo} días</td>
+          <td class="py-2 px-2 text-mute num">${formatShortDate(c.fechaVencimiento)}</td>
+          <td class="py-2 px-2 text-right font-semibold text-em num">${pct2(c.tna)}</td>
+          <td class="py-2 pl-2 text-right text-mute num">${ars(c.monto / 1e6, 1)}M</td>
+        </tr>`
+      )
+      .join('');
+
+    extrasHtml = `
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4">
+        ${
+          letrasRows
+            ? `<details class="card-subtle px-4 py-3">
+                <summary class="flex justify-between items-center font-semibold text-sm text-ink">
+                  <span>Ver curva de LECAPs / BONCAPs hoy</span>
+                  <span class="chev transition-transform text-mute">⌄</span>
+                </summary>
+                <div class="overflow-x-auto mt-3">
+                  <table class="w-full text-xs">
+                    <thead><tr class="text-mute text-left">
+                      <th class="pb-1.5 pr-2">Ticker</th>
+                      <th class="pb-1.5 px-2">Vence</th>
+                      <th class="pb-1.5 px-2 text-right">TNA</th>
+                      <th class="pb-1.5 pl-2 text-right">TEA</th>
+                    </tr></thead>
+                    <tbody>${letrasRows}</tbody>
+                  </table>
+                </div>
+              </details>`
+            : ''
+        }
+        ${
+          caucRows
+            ? `<details class="card-subtle px-4 py-3">
+                <summary class="flex justify-between items-center font-semibold text-sm text-ink">
+                  <span>Ver cauciones en pesos hoy</span>
+                  <span class="chev transition-transform text-mute">⌄</span>
+                </summary>
+                <div class="overflow-x-auto mt-3">
+                  <table class="w-full text-xs">
+                    <thead><tr class="text-mute text-left">
+                      <th class="pb-1.5 pr-2">Plazo</th>
+                      <th class="pb-1.5 px-2">Vence</th>
+                      <th class="pb-1.5 px-2 text-right">TNA</th>
+                      <th class="pb-1.5 pl-2 text-right">Volumen</th>
+                    </tr></thead>
+                    <tbody>${caucRows}</tbody>
+                  </table>
+                </div>
+              </details>`
+            : ''
+        }
+      </div>`;
+  }
+
+  out.innerHTML = `${verdictHtml}<div class="space-y-2.5">${cardsHtml}</div>${extrasHtml}
+    <p class="text-[11px] text-mute mt-3 leading-relaxed">
+      Cálculo orientativo antes de impuestos y derechos de mercado (aprox. 0,05%–0,1% extra según ALyC). Las tasas de caución y LECAP cambian durante la rueda bursátil.
+    </p>`;
 }

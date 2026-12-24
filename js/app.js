@@ -12,12 +12,14 @@ import {
 } from './config.js';
 import {
   fetchDollarData,
+  fetchFixedIncomeAlternatives,
   fetchInflationData,
   fetchInvestmentFunds,
 } from './api.js';
 import { resizeAllCharts } from './charts.js';
 import { clearCache, loadPrefs, savePrefs } from './storage.js';
 import {
+  renderAlternativesComparator,
   renderDollarBrief,
   renderDollarCalc,
   renderDollarRefs,
@@ -29,6 +31,7 @@ import {
   renderMarketBadge,
   renderRiskSelector,
 } from './ui.js';
+import { renderDollarWizard, renderInvWizard } from './wizard.js';
 
 const prefs = loadPrefs();
 
@@ -44,6 +47,11 @@ const state = {
     freshRefs: [],
     items: [],
     holidays: [],
+    wizard: {
+      amount: prefs.dCalcAmount || 1500000,
+      hasAccount: null,
+      pickedKey: null,
+    },
   },
   inv: {
     currency: prefs.invCurrency === 'USD' ? 'USD' : 'ARS',
@@ -55,9 +63,19 @@ const state = {
     horizon: [30, 90, 180, 365].includes(prefs.invHorizon)
       ? prefs.invHorizon
       : 90,
+    alycFee: [0, 0.0025, 0.005].includes(prefs.invAlycFee)
+      ? prefs.invAlycFee
+      : 0.0025,
     inflation: null,
+    alternatives: null,
     funds: [],
     selectedKey: prefs.invSelectedFundKey || null,
+    wizard: {
+      daily: null,
+      riskPref: null,
+      hasAccount: null,
+      pickedId: null,
+    },
   },
 };
 
@@ -105,6 +123,98 @@ function stampUpdated(ts = Date.now(), fromCache = false) {
   }
 }
 
+/* ---------- Asistentes interactivos ("un paso a la vez") ---------- */
+function renderDWiz(restoreFocus = false) {
+  renderDollarWizard(state, {
+    onSetMode: (mode) => {
+      state.dollar.mode = mode;
+      state.dollar.dir = mode === 'buy' ? 'p2u' : 'u2p';
+      state.dollar.wizard.amount = mode === 'buy' ? 1500000 : 1000;
+      state.dollar.wizard.hasAccount = null;
+      state.dollar.wizard.pickedKey = null;
+      savePrefs({ dMode: mode, dDir: state.dollar.dir });
+      renderDollarView(state);
+      renderDWiz();
+    },
+    onSetAmount: (n) => {
+      state.dollar.wizard.amount = n;
+      savePrefs({ dCalcAmount: n });
+      renderDWiz(true);
+    },
+    onSetChoice: ({ hasAccount, pickedKey }) => {
+      state.dollar.wizard.hasAccount = hasAccount;
+      state.dollar.wizard.pickedKey = pickedKey;
+      renderDWiz();
+    },
+  });
+  if (restoreFocus) {
+    const inp = $('wiz-d-amount');
+    if (inp) {
+      inp.focus();
+      const len = inp.value.length;
+      inp.setSelectionRange(len, len);
+    }
+  }
+}
+
+function renderIWiz(restoreFocus = false) {
+  renderInvWizard(state, {
+    onSetCurrency: (currency) => {
+      state.inv.wizard.daily = null;
+      state.inv.wizard.riskPref = null;
+      state.inv.wizard.hasAccount = null;
+      state.inv.wizard.pickedId = null;
+      handleSelectCurrency(currency);
+      renderIWiz();
+    },
+    onSetDaily: (daily) => {
+      state.inv.wizard.daily = daily;
+      state.inv.wizard.riskPref = daily ? 'bajo' : state.inv.wizard.riskPref;
+      state.inv.wizard.hasAccount = null;
+      state.inv.wizard.pickedId = null;
+      state.inv.horizon = daily ? 30 : 90;
+      savePrefs({ invHorizon: state.inv.horizon });
+      renderComparator();
+      renderInvestmentSimulator(state, handleSelectFund);
+      renderIWiz();
+    },
+    onSetRiskPref: (riskPref) => {
+      state.inv.wizard.riskPref = riskPref;
+      state.inv.wizard.hasAccount = null;
+      state.inv.wizard.pickedId = null;
+      handleSelectRisk(riskPref === 'alto' ? 'moderado' : 'bajo');
+      renderIWiz();
+    },
+    onSetAmount: (n) => {
+      if (state.inv.currency === 'USD') {
+        state.inv.amountUsd = n;
+        savePrefs({ invAmountUsd: n });
+      } else {
+        state.inv.amountArs = n;
+        savePrefs({ invAmountArs: n });
+      }
+      if ($('inv-amount')) $('inv-amount').value = formatInputValue(n);
+      renderInvestmentStep1And2(state);
+      renderComparator();
+      renderInvestmentSimulator(state, handleSelectFund);
+      renderIWiz(true);
+    },
+    onSetChoice: ({ hasAccount, pickedId }) => {
+      state.inv.wizard.hasAccount = hasAccount;
+      state.inv.wizard.pickedId = pickedId;
+      renderIWiz();
+    },
+  });
+  if (restoreFocus) {
+    const inp = $('wiz-inv-amount');
+    if (inp) {
+      inp.focus();
+      const len = inp.value.length;
+      inp.setSelectionRange(len, len);
+    }
+  }
+}
+
 /* ---------- Carga Sección Dólar ---------- */
 async function loadDollar({ force = false } = {}) {
   $('dlist').innerHTML = skel(5, 'h-20');
@@ -134,6 +244,7 @@ async function loadDollar({ force = false } = {}) {
     renderDollarWarnings(state);
     renderDollarBrief(state);
     renderDollarView(state);
+    renderDWiz();
     stampUpdated(cachedAt, fromCache);
   } catch {
     $('brief').innerHTML = '';
@@ -145,12 +256,53 @@ async function loadDollar({ force = false } = {}) {
   }
 }
 
+/* ---------- Comparador en vivo ---------- */
+function renderComparator() {
+  renderAlternativesComparator(state, {
+    onChangeHorizon: (days) => {
+      state.inv.horizon = days;
+      savePrefs({ invHorizon: days });
+      renderComparator();
+      renderIWiz();
+      renderInvestmentSimulator(state, handleSelectFund);
+    },
+    onChangeFee: (fee) => {
+      state.inv.alycFee = fee;
+      savePrefs({ invAlycFee: fee });
+      renderComparator();
+      renderIWiz();
+    },
+  });
+}
+
+async function loadAlternatives({ force = false } = {}) {
+  try {
+    const data = await fetchFixedIncomeAlternatives({ force });
+    state.inv.alternatives = data;
+  } catch {
+    state.inv.alternatives = {
+      letras: [],
+      bonosCer: [],
+      caucionesArs: [],
+      caucionesUsd: [],
+      bestPf: null,
+      topBanks: [],
+      bestMmArs: null,
+      updatedAt: null,
+    };
+  }
+  renderComparator();
+  renderIWiz();
+}
+
 /* ---------- Carga Sección Inversiones ---------- */
 async function loadInflation({ force = false } = {}) {
   try {
     const data = await fetchInflationData({ force });
     state.inv.inflation = data;
     renderInvestmentStep1And2(state);
+    renderComparator();
+    renderIWiz();
     if (state.inv.funds.length) {
       renderInvestmentSimulator(state, handleSelectFund);
     }
@@ -163,6 +315,7 @@ async function loadInflation({ force = false } = {}) {
 async function loadInvestments({ force = false } = {}) {
   renderInvestmentStep1And2(state);
   renderRiskSelector(state, handleSelectRisk);
+  renderComparator();
   $('inv-funds-list').innerHTML = skel(4, 'h-44');
   $('inv-funds-meta').textContent = 'Buscando fondos...';
 
@@ -181,6 +334,8 @@ async function loadInvestments({ force = false } = {}) {
       state.inv.selectedKey = funds[0].key;
     }
     renderInvestmentFunds(state, handleSelectFund);
+    renderComparator();
+    renderIWiz();
     stampUpdated(cachedAt, fromCache);
   } catch {
     state.inv.funds = [];
@@ -195,6 +350,10 @@ async function loadInvestments({ force = false } = {}) {
 }
 
 function handleSelectRisk(risk) {
+  if (state.inv.risk === risk && state.inv.funds.length) {
+    renderRiskSelector(state, handleSelectRisk);
+    return;
+  }
   state.inv.risk = risk;
   state.inv.selectedKey = null;
   savePrefs({ invRisk: risk, invSelectedFundKey: null });
@@ -244,9 +403,15 @@ function switchTab(w) {
   });
   if (w === 'inversiones') {
     if (!state.inv.inflation) loadInflation();
+    if (!state.inv.alternatives) {
+      renderIWiz();
+      loadAlternatives();
+    }
     if (!state.inv.funds.length) loadInvestments();
     else {
       renderInvestmentStep1And2(state);
+      renderComparator();
+      renderIWiz();
       renderInvestmentSimulator(state, handleSelectFund);
     }
   }
@@ -260,6 +425,7 @@ async function refreshAll() {
   await Promise.allSettled([
     loadDollar({ force: true }),
     loadInflation({ force: true }),
+    state.tab === 'inversiones' ? loadAlternatives({ force: true }) : Promise.resolve(),
     state.tab === 'inversiones'
       ? loadInvestments({ force: true })
       : Promise.resolve(),
@@ -331,8 +497,30 @@ function initEvents() {
       savePrefs({ invAmountArs: val });
     }
     renderInvestmentStep1And2(state);
+    renderComparator();
+    renderIWiz();
     renderInvestmentSimulator(state, handleSelectFund);
   };
+
+  // Chips de "¿Cuándo vas a necesitar esta plata?" (sin race condition)
+  const PLAZOS = {
+    corto: ['bajo', 30, 'Te conviene riesgo muy bajo (liquidez inmediata o caución corta): no hay tiempo para recuperarte de una caída.'],
+    medio: ['bajo', 180, 'Compará entre Money Market, Plazo Fijo y LECAP al vencimiento. El riesgo moderado puede rendir más, pero también bajar si necesitás la plata antes.'],
+    largo: ['moderado', 365, 'Podés mirar los tres niveles y considerar bonos CER o fondos moderados/altos si tolerás variaciones en el camino.'],
+  };
+  const plazoBtns = document.querySelectorAll('[data-plazo]');
+  plazoBtns.forEach((btn) => {
+    btn.onclick = () => {
+      const [risk, days, msg] = PLAZOS[btn.dataset.plazo] || PLAZOS.corto;
+      plazoBtns.forEach((x) => x.classList.toggle('is-active', x === btn));
+      if ($('plazo-msg')) $('plazo-msg').textContent = msg;
+      state.inv.horizon = days;
+      savePrefs({ invHorizon: days });
+      handleSelectRisk(risk);
+      renderComparator();
+      renderInvestmentSimulator(state, handleSelectFund);
+    };
+  });
 
   // Redimensionar gráficos al cambiar tamaño de ventana
   let resizeTimer;

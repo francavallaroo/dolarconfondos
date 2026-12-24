@@ -17,6 +17,7 @@ const DEFAULTS = {
   invAmountUsd: 1000,
   invRisk: 'bajo', // 'bajo' | 'moderado' | 'alto'
   invHorizon: 90, // 30 | 90 | 180 | 365
+  invAlycFee: 0.0025, // comisión estimada por operación en ALyC (0.25%)
   invSelectedFundKey: null,
 };
 
@@ -41,7 +42,7 @@ export function savePrefs(partial) {
 }
 
 /* ---------- Caché temporal en sessionStorage (5 min) ---------- */
-const CACHE_PREFIX = 'tpbp_cache_v1_';
+const CACHE_PREFIX = 'tpbp_cache_v2_';
 export const CACHE_TTL_MS = 5 * 60 * 1000;
 
 export function getCached(name, ttlMs = CACHE_TTL_MS) {

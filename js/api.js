@@ -180,16 +180,18 @@ export async function fetchDollarData({ force = false } = {}) {
 
 function buildFunds(latest, prev) {
   const prevMap = new Map((prev || []).map((x) => [x.fondo, x]));
+  const latestDate = getLatestDate(latest);
   const out = [];
 
   for (const x of latest) {
+    if (!isFreshEntry(x, latestDate, 14)) continue;
     let tna = asRate(x.tna);
     if (tna == null) {
       const q = prevMap.get(x.fondo);
       const a = num(x.vcp);
       const b = q && num(q.vcp);
       const days = q && (new Date(x.fecha) - new Date(q.fecha)) / 864e5;
-      if (a && b && days > 0) {
+      if (a && b && days > 0 && days <= 10) {
         tna = (Math.pow(a / b, 1 / days) - 1) * 365;
       }
     }
@@ -421,6 +423,8 @@ function buildCategoryFunds({
   for (const x of latest) {
     const raw = String(x.fondo || '').trim();
     if (!raw) continue;
+    // los bonos largos se mueven demasiado para un perfil moderado
+    if (category === 'rentaFija' && /larg/i.test(x.horizonte || '')) continue;
     const isUsd = isUsdFund(raw);
     if (wantUsd !== isUsd) continue;
     if (!isFreshEntry(x, latestDate, 14)) continue;
@@ -450,19 +454,18 @@ function buildCategoryFunds({
     let estAnnual = null;
     if (category === 'mercadoDinero' && tna != null && tna > 0 && tna < 2) {
       estAnnual = tna;
-    } else if (r30 != null && r30 > -0.6 && r30 < 0.8) {
-      estAnnual = Math.pow(1 + r30, 12) - 1;
-    } else if (r365 != null && r365 > -0.8 && r365 < 4) {
-      estAnnual = r365;
-    } else if (tna != null) {
-      estAnnual = tna;
+    } else if (category !== 'mercadoDinero' && r365 != null && r365 > -0.8 && r365 < 4) {
+      estAnnual = r365; // solo 12 meses reales: nunca anualizar un mes suelto
     }
 
     if (estAnnual == null || estAnnual < minTna || estAnnual > maxTna) continue;
 
     const base = raw.replace(/\s*-?\s*clase\s+\w+.*$/i, '').trim();
     const isA = /clase\s+a\b/i.test(raw) || !/clase/i.test(raw);
-    const estMonthly = Math.pow(1 + Math.max(estAnnual, -0.95), 1 / 12) - 1;
+    const estMonthly =
+      category === 'mercadoDinero' && tna != null && tna > 0
+        ? Math.pow(1 + tna / 365, 30) - 1
+        : Math.pow(1 + Math.max(estAnnual, -0.95), 1 / 12) - 1;
     const tea =
       category === 'mercadoDinero' && tna != null && tna > 0
         ? Math.pow(1 + tna / 365, 365) - 1
@@ -527,7 +530,7 @@ const RISK_CATEGORIES = {
 };
 
 export async function fetchInvestmentFunds({ currency, risk, force = false }) {
-  const cacheKey = `inv_${currency}_${risk}`;
+  const cacheKey = `inv2_${currency}_${risk}`;
   if (!force) {
     const hit = getCached(cacheKey);
     if (hit && Array.isArray(hit.data)) {
@@ -644,4 +647,171 @@ export async function fetchUsdFunds({ force = false } = {}) {
 
   setCached('usd', result);
   return result;
+}
+
+/* ---------- Comparador: LECAPs, Bonos CER, Cauciones, Plazo Fijo y MM ---------- */
+// ArgentinaDatos devuelve letras, bonos-cer y cauciones SIEMPRE en puntos porcentuales (ej. 1.5 = 1,5%)
+const asPct = (v) => {
+  const n = num(v);
+  return n == null ? null : n / 100;
+};
+
+function normalizeLetras(raw) {
+  const list = raw && Array.isArray(raw.letras) ? raw.letras : [];
+  return list
+    .map((x) => {
+      const tna = asPct(x.tnaPorcentaje);
+      const tea = asPct(x.teaPorcentaje);
+      const tem = asPct(x.temPorcentaje);
+      const days = num(x.diasAlVencimiento);
+      const price = num(x.precioArs);
+      if (!x.ticker || !(days > 0) || tna == null || tna <= 0 || tna > 3) {
+        return null;
+      }
+      return {
+        ticker: String(x.ticker).trim(),
+        price,
+        tna,
+        tea: tea != null && tea > 0 ? tea : Math.pow(1 + tna / 365, 365) - 1,
+        tem: tem != null ? tem : Math.pow(1 + (tea || tna), 1 / 12) - 1,
+        days: Math.round(days),
+        maturity: x.fechaVencimiento || '',
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.days - b.days);
+}
+
+function normalizeBonosCer(raw) {
+  const list = raw && Array.isArray(raw.bonos) ? raw.bonos : [];
+  const now = Date.now();
+  return list
+    .map((x) => {
+      const ticker = String(x.ticker || '').trim();
+      const tir = asPct(x.tirPorcentaje);
+      const vol = num(x.volumen) || 0;
+      const mat = x.fechaVencimiento || '';
+      const matMs = Date.parse(mat);
+      const days = Number.isFinite(matMs) ? Math.round((matMs - now) / 864e5) : null;
+      // Filtrar bonos con volumen, en pesos (no *D/*C) y vencimiento futuro razonable
+      if (!ticker || /D$|C$/i.test(ticker) || !(vol > 0) || !(days > 15)) {
+        return null;
+      }
+      // X29E7 suele tener tasa nominal implícita en tirPorcentaje; filtrar outliers > 22% real
+      if (tir == null || tir < -0.1 || tir > 0.22) return null;
+      return {
+        ticker,
+        price: num(x.precioArs),
+        tirReal: tir,
+        volume: vol,
+        days,
+        maturity: mat,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.days - b.days);
+}
+
+function normalizeCauciones(list, maxRate = 3) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((x) => {
+      const plazo = num(x.plazo);
+      const tasa = asPct(x.tasaActual);
+      const monto = num(x.montoContado) || 0;
+      if (!(plazo > 0) || tasa == null || tasa <= 0 || tasa > maxRate) return null;
+      return {
+        plazo: Math.round(plazo),
+        tna: tasa,
+        monto,
+        fechaOperacion: x.fechaOperacion || '',
+        fechaVencimiento: x.fechaVencimiento || '',
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.plazo - b.plazo);
+}
+
+export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
+  if (!force) {
+    const hit = getCached('alternatives');
+    if (hit && hit.data) {
+      return { ...hit.data, fromCache: true, cachedAt: hit.ts };
+    }
+  }
+
+  const [letrasRes, cerRes, caucArsRes, caucUsdRes, pfRes, mmRes, mmPrevRes] =
+    await Promise.allSettled([
+      getJSON(API.letras),
+      getJSON(API.bonosCer),
+      getJSON(API.caucionesArs),
+      getJSON(API.caucionesUsd),
+      getJSON(API.pf),
+      getJSON(API.fciU),
+      getJSON(API.fciP),
+    ]);
+
+  const letrasRaw = letrasRes.status === 'fulfilled' ? letrasRes.value : null;
+  const cerRaw = cerRes.status === 'fulfilled' ? cerRes.value : null;
+  const caucArsRaw = caucArsRes.status === 'fulfilled' ? caucArsRes.value : null;
+  const caucUsdRaw = caucUsdRes.status === 'fulfilled' ? caucUsdRes.value : null;
+  const pfRaw = pfRes.status === 'fulfilled' ? pfRes.value : null;
+  const mmRaw = mmRes.status === 'fulfilled' && Array.isArray(mmRes.value) ? mmRes.value : [];
+  const mmPrevRaw =
+    mmPrevRes.status === 'fulfilled' && Array.isArray(mmPrevRes.value)
+      ? mmPrevRes.value
+      : [];
+
+  const letras = normalizeLetras(letrasRaw);
+  const bonosCer = normalizeBonosCer(cerRaw);
+  const caucionesArs = normalizeCauciones(caucArsRaw, 3);
+  const caucionesUsd = normalizeCauciones(caucUsdRaw, 0.5);
+
+  const banks = (Array.isArray(pfRaw) ? pfRaw : [])
+    .map((x) => ({
+      name: String(x.entidad || '').trim(),
+      tna: asRate(x.tnaClientes),
+      tnaNoClientes: asRate(x.tnaNoClientes),
+    }))
+    .filter((x) => x.name && x.tna > 0 && x.tna < 2)
+    .sort((a, b) => b.tna - a.tna);
+
+  const mmFunds = buildFunds(mmRaw, mmPrevRaw)
+    .filter((f) => f.massive && !isUsdFund(f.raw))
+    .sort((a, b) => (b.pat || 0) - (a.pat || 0));
+
+  // Usar la mediana de los Money Market más grandes para evitar picos puntuales de 1 día
+  const topMm = mmFunds.slice(0, 10);
+  const mmMedianTna = topMm.length ? median(topMm.map((f) => f.tna)) : null;
+  const bestMmArs =
+    topMm.length && mmMedianTna != null
+      ? {
+          ...topMm[0],
+          base: 'Promedio billeteras y FCI MM',
+          brand: `Ref. mediana (${topMm.length} fondos)`,
+          tna: mmMedianTna,
+          tea: Math.pow(1 + mmMedianTna / 365, 365) - 1,
+        }
+      : null;
+  const bestPf = banks[0] || null;
+
+  const updatedAt =
+    (letrasRaw && letrasRaw.fechaActualizacion) ||
+    (caucArsRaw && caucArsRaw[0] && caucArsRaw[0].fechaActualizacion) ||
+    (cerRaw && cerRaw.fechaActualizacion) ||
+    null;
+
+  const payload = {
+    letras,
+    bonosCer,
+    caucionesArs,
+    caucionesUsd,
+    bestPf,
+    topBanks: banks.slice(0, 5),
+    bestMmArs,
+    updatedAt,
+  };
+
+  setCached('alternatives', payload);
+  return { ...payload, fromCache: false, cachedAt: Date.now() };
 }

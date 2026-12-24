@@ -14,6 +14,10 @@ export const API = {
   fciRfBase: 'https://api.argentinadatos.com/v1/finanzas/fci/rentaFija/',
   fciBase: 'https://api.argentinadatos.com/v1/finanzas/fci/',
   pf: 'https://api.argentinadatos.com/v1/finanzas/tasas/plazoFijo',
+  letras: 'https://api.argentinadatos.com/v1/finanzas/letras',
+  bonosCer: 'https://api.argentinadatos.com/v1/finanzas/bonos-cer',
+  caucionesArs: 'https://api.argentinadatos.com/v1/finanzas/cauciones/ars',
+  caucionesUsd: 'https://api.argentinadatos.com/v1/finanzas/cauciones/usd',
   feriados: (year) => `https://api.argentinadatos.com/v1/feriados/${year}`,
 };
 

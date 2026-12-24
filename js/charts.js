@@ -267,7 +267,7 @@ export function renderSimChart(canvasId, { amount, horizon, mmName, mmTna, pfNam
 
 export function renderInvestmentSimChart(
   canvasId,
-  { amount, horizon, currency, fundName, fundAnnualRate, monthlyInflation }
+  { amount, horizon, currency, fundName, fundAnnualRate, monthlyInflation, isTna = false }
 ) {
   const el = document.getElementById(canvasId);
   if (!el || typeof Chart === 'undefined') return;
@@ -291,9 +291,10 @@ export function renderInvestmentSimChart(
     labels.push(d === 0 ? 'Hoy' : `${d}d`);
     const years = d / 365;
     const months = d / 30;
-    fundData.push(
-      Math.round(amount * Math.pow(1 + Math.max(fundAnnualRate, -0.95), years))
-    );
+    const projected = isTna
+      ? amount * Math.pow(1 + Math.max(fundAnnualRate, -0.95) / 365, d)
+      : amount * Math.pow(1 + Math.max(fundAnnualRate, -0.95), years);
+    fundData.push(Math.round(projected));
     idleNominalData.push(Math.round(amount));
     if (monthlyInflation > 0) {
       idleRealData.push(
