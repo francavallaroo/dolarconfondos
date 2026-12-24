@@ -817,12 +817,13 @@ export function renderInvestmentSimulator(state, onSelectFund) {
    COMPARADOR: ¿Dónde rinde más tu plata hoy?
    (Money Market vs Caución vs Plazo Fijo vs LECAP vs Bono CER)
    ========================================================== */
-function pickBestCaucion(list, targetDays) {
+function pickBestCaucion(list, targetDays, minMonto = 0) {
   if (!list || !list.length) return null;
-  // Priorizar plazos con volumen razonable para evitar puntas atípicas (ej. 120d con $3M al 13%)
-  const liquid = list.filter((c) => c.monto > 0 && c.plazo <= 60);
-  const pool = liquid.length ? liquid : list;
-  // Elegir el plazo más cercano que no exceda mucho el horizonte
+  // Priorizar plazos con volumen mínimo razonable para evitar puntas atípicas
+  const allShort = list.filter((c) => c.monto > 0 && c.plazo <= 60);
+  const liquid = allShort.filter((c) => c.monto >= minMonto);
+  const pool = liquid.length ? liquid : allShort.length ? allShort : list;
+  // Elegir el plazo más cercano al horizonte elegido
   return [...pool].sort((a, b) => {
     const da = Math.abs(a.plazo - targetDays);
     const db = Math.abs(b.plazo - targetDays);
@@ -943,8 +944,8 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
       });
     }
 
-    // 2. Caución bursátil ARS
-    const cauc = pickBestCaucion(alternatives.caucionesArs, horizon);
+    // 2. Caución bursátil ARS (mínimo $5M operados para filtrar puntas raras)
+    const cauc = pickBestCaucion(alternatives.caucionesArs, horizon, 5e6);
     if (cauc && cauc.tna > 0) {
       // Costo de ALyC anualizado típico en caución es bajo (~0.1%-0.2% por colocación de 30d o proporcional)
       // Para ser transparentes, cobramos la comisión elegida sobre cada colocación de hasta 30 días, tope razonable
@@ -996,14 +997,16 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
       });
     }
 
-    // 4. LECAP / BONCAP más cercana al horizonte
+    // 4. LECAP / BONCAP más cercana al horizonte (si vence antes, solo calcula hasta vencimiento)
     const letra = pickBestLetra(alternatives.letras, horizon);
     if (letra) {
+      const maturesEarly = letra.days < horizon;
+      const calcDays = maturesEarly ? letra.days : horizon;
       const holdsToMaturity = letra.days <= horizon + 7;
       // Si vence dentro del plazo, solo paga comisión de entrada (compra); si vende antes, compra + venta
       const feeCount = holdsToMaturity ? 1 : 2;
       const feePesos = amount * alycFee * feeCount;
-      const finalGross = amount * Math.pow(1 + letra.tea, horizon / 365);
+      const finalGross = amount * Math.pow(1 + letra.tea, calcDays / 365);
       const finalNet = finalGross - feePesos;
       rows.push({
         id: 'lecap',
@@ -1017,7 +1020,10 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
         feeTotal: feePesos,
         finalNet,
         gainNet: finalNet - amount,
-        note: holdsToMaturity
+        calcDays,
+        note: maturesEarly
+          ? `Calculado solo hasta su vencimiento (${letra.days}d, tasa fija real). Para los ${horizon - letra.days}d restantes deberías reinvertir a la tasa del momento. Comisión: compra (${feeLabel(alycFee)}).`
+          : holdsToMaturity
           ? `Si la mantenés hasta el ${formatShortDate(letra.maturity)}, la tasa es fija. Comisión contada: compra (${feeLabel(alycFee)}).`
           : `Vence en ${letra.days}d (después de tu plazo). Si salís antes, su precio puede subir o bajar. Comisión contada: ida y vuelta.`,
       });
@@ -1048,8 +1054,8 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
       });
     }
   } else {
-    // USD
-    const caucUsd = pickBestCaucion(alternatives.caucionesUsd, horizon);
+    // USD (mínimo US$ 50.000 operados para filtrar puntas raras)
+    const caucUsd = pickBestCaucion(alternatives.caucionesUsd, horizon, 50000);
     if (caucUsd && caucUsd.tna > 0) {
       const feeRatio = alycFee > 0 ? Math.min(alycFee, 0.01) : 0;
       const feeUsd = amount * feeRatio;
@@ -1116,9 +1122,18 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
   const winner = rows[0];
   const mmRow = rows.find((r) => r.id === 'mm');
 
+  const monthlyInf = isUsd
+    ? Math.pow(1 + USD_ANNUAL_INFLATION_EST, 1 / 12) - 1
+    : inflation
+    ? inflation.monthlyRate
+    : 0;
+
   // Veredicto práctico y razonable en criollo
   let verdictHtml = '';
   if (!isUsd && winner) {
+    const winDays = winner.calcDays || horizon;
+    const winReal =
+      monthlyInf > 0 ? winner.finalNet / Math.pow(1 + monthlyInf, winDays / 30) : null;
     const diffVsMm = mmRow ? winner.gainNet - mmRow.gainNet : 0;
     const isShort = horizon <= 30;
     let tip = '';
@@ -1134,6 +1149,13 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
       tip = `Revisá siempre cuánto tiempo podés inmovilizar el dinero antes de elegir.`;
     }
 
+    const infVerdict =
+      winReal != null
+        ? `<p class="text-xs sm:text-sm mt-1.5 ${winReal >= amount ? 'text-ink-2' : 'text-amber-700 dark:text-amber-400 font-semibold'}">
+            En plata de hoy equivale a <b class="num">${fmtMoney(winReal, currency)}</b> (${winReal >= amount ? 'le gana a la inflación' : 'no le gana a la inflación'}).
+          </p>`
+        : '';
+
     verdictHtml = `
       <div class="card-em p-4 sm:p-5 mb-4">
         <div class="text-xs font-bold uppercase tracking-wide text-em mb-1">Qué haría yo con ${fmtMoney(amount, currency)} a ${hLabel}</div>
@@ -1144,6 +1166,7 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
             winner.feeTotal > 0 ? `, ya descontando ${fmtMoney(winner.feeTotal, currency)} de comisión` : ''
           }).
         </p>
+        ${infVerdict}
         <p class="text-sm text-ink-2 mt-2 leading-relaxed">💡 ${tip}</p>
       </div>`;
   } else if (isUsd && winner) {
@@ -1162,6 +1185,11 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
     .map((r, i) => {
       const isTop = i === 0 && r.gainNet > 0;
       const pctGain = amount > 0 ? r.gainNet / amount : 0;
+      const rDays = r.calcDays || horizon;
+      const rLabel = rDays === 365 ? '1 año' : `${rDays} días`;
+      const rReal =
+        monthlyInf > 0 ? r.finalNet / Math.pow(1 + monthlyInf, rDays / 30) : null;
+      const rBeats = rReal != null && rReal >= amount;
       return `<article class="card p-4 ${isTop ? 'rank-best' : ''}">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0 grow">
@@ -1177,7 +1205,7 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
             <div class="text-xl font-extrabold num ${r.gainNet > 0 ? 'text-em' : 'text-mute'}">${
               r.gainNet >= 0 ? '+' : ''
             }${fmtMoney(r.gainNet, currency)}</div>
-            <div class="text-xs text-mute num">${r.gainNet >= 0 ? '+' : ''}${pct2(pctGain)} en ${hLabel}</div>
+            <div class="text-xs text-mute num">${r.gainNet >= 0 ? '+' : ''}${pct2(pctGain)} en ${rLabel}</div>
             ${
               r.feeTotal > 0
                 ? `<div class="text-[11px] text-amber-600 dark:text-amber-400 num">Comisión est.: −${fmtMoney(r.feeTotal, currency)}</div>`
@@ -1186,6 +1214,11 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
           </div>
         </div>
         <p class="text-xs text-ink-2 mt-2.5 leading-relaxed">${esc(r.note)}</p>
+        ${
+          rReal != null
+            ? `<p class="text-[11px] mt-1.5 num ${rBeats ? 'text-mute' : 'text-amber-600 dark:text-amber-400 font-semibold'}">En plata de hoy: ${fmtMoney(rReal, currency)} (${rBeats ? 'supera inflación' : 'pierde vs. inflación'})</p>`
+            : ''
+        }
       </article>`;
     })
     .join('');

@@ -159,14 +159,14 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
       });
     }
 
-    // 2. Caución bursátil ARS (riesgo muy bajo; si elige liquidez diaria mostramos la más corta)
-    const caucPoolRaw = (alternatives.caucionesArs || []).filter((c) => c.monto > 0 && c.plazo <= 60);
-    const caucPool = caucPoolRaw.length ? caucPoolRaw : alternatives.caucionesArs || [];
-    const targetCauc = daily ? 7 : 30;
+    // 2. Caución bursátil ARS (riesgo muy bajo; nunca es "disponible todos los días" porque inmoviliza hasta vencer)
+    const caucAll = (alternatives.caucionesArs || []).filter((c) => c.plazo <= 60);
+    const caucLiquid = caucAll.filter((c) => c.monto >= 5e6);
+    const caucPool = caucLiquid.length ? caucLiquid : caucAll.filter((c) => c.monto > 0);
     const cauc = [...caucPool].sort(
-      (a, b) => Math.abs(a.plazo - targetCauc) - Math.abs(b.plazo - targetCauc)
+      (a, b) => Math.abs(a.plazo - 30) - Math.abs(b.plazo - 30)
     )[0];
-    if (cauc && cauc.tna > 0 && (!daily || cauc.plazo <= 10)) {
+    if (!daily && cauc && cauc.tna > 0) {
       const rolls = Math.max(1, Math.round(refDays / cauc.plazo));
       const grossFactor = Math.pow(1 + (cauc.tna * cauc.plazo) / 365, refDays / cauc.plazo);
       const feeRatio = alycFee > 0 ? Math.min(alycFee * (refDays <= 35 ? 1 : rolls * 0.5), 0.02) : 0;
@@ -182,7 +182,7 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
         rateText: `TNA ${pct2(cauc.tna)}`,
         liq: `Al vencimiento (${cauc.plazo}d)`,
         risk: 'Muy bajo',
-        dailyOk: cauc.plazo <= 10,
+        dailyOk: false,
         riskTier: 'bajo',
         needsAlyc: true,
         feeTotal,
@@ -220,14 +220,16 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
         });
       }
 
-      // 4. LECAP / BONCAP (tasa fija si mantenés al vencimiento)
+      // 4. LECAP / BONCAP (calcula solo hasta vencimiento si vence antes de refDays)
       const letra = [...(alternatives.letras || [])].sort(
         (a, b) => Math.abs(a.days - refDays) - Math.abs(b.days - refDays)
       )[0];
       if (letra) {
+        const maturesEarly = letra.days < refDays;
+        const calcDays = maturesEarly ? letra.days : refDays;
         const holdsToMaturity = letra.days <= refDays + 7;
         const feeTotal = amount * alycFee * (holdsToMaturity ? 1 : 2);
-        const finalNet = amount * Math.pow(1 + letra.tea, refDays / 365) - feeTotal;
+        const finalNet = amount * Math.pow(1 + letra.tea, calcDays / 365) - feeTotal;
         options.push({
           id: 'lecap',
           name: `LECAP ${letra.ticker}`,
@@ -236,8 +238,11 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
           ticker: letra.ticker,
           maturity: letra.maturity,
           holdsToMaturity,
+          maturesEarly,
           rateText: `TNA ${pct2(letra.tna)} · TEA ${pct2(letra.tea)}`,
-          liq: holdsToMaturity ? `Tasa fija al ${fmtShortDate(letra.maturity)}` : 'T+1 (si vendés antes varía)',
+          liq: holdsToMaturity
+            ? `Tasa fija al ${fmtShortDate(letra.maturity)} (${letra.days}d)`
+            : 'T+1 (si vendés antes varía)',
           risk: holdsToMaturity ? 'Bajo (a vencimiento)' : 'Medio',
           dailyOk: false,
           riskTier: 'ambos',
@@ -245,11 +250,14 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
           feeTotal,
           finalNet,
           gainNet: finalNet - amount,
-          refDays,
+          refDays: calcDays,
+          noteExtra: maturesEarly
+            ? `Calculado solo hasta su vencimiento (${letra.days}d); después deberías reinvertir.`
+            : '',
         });
       }
 
-      // 5. Bono CER (solo riesgo alto / moderado)
+      // 5. Bono CER (riesgo moderado: ajusta por inflación pero su precio varía día a día)
       if (riskPref === 'alto') {
         const cerPool = (alternatives.bonosCer || []).filter((b) => b.volume >= 500000);
         const cer = [...(cerPool.length ? cerPool : alternatives.bonosCer || [])].sort(
@@ -270,7 +278,7 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
             maturity: cer.maturity,
             rateText: `Inflación + ${pct2(cer.tirReal)} TIR real`,
             liq: 'T+1 (precio varía)',
-            risk: 'Medio-Alto',
+            risk: 'Moderado',
             dailyOk: false,
             riskTier: 'alto',
             needsAlyc: true,
@@ -308,13 +316,13 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
     }
   } else {
     // USD
-    const caucUsdPoolRaw = (alternatives.caucionesUsd || []).filter((c) => c.monto > 0 && c.plazo <= 60);
-    const caucUsdPool = caucUsdPoolRaw.length ? caucUsdPoolRaw : alternatives.caucionesUsd || [];
-    const targetCaucUsd = daily ? 7 : 30;
+    const caucUsdAll = (alternatives.caucionesUsd || []).filter((c) => c.plazo <= 60);
+    const caucUsdLiquid = caucUsdAll.filter((c) => c.monto >= 50000);
+    const caucUsdPool = caucUsdLiquid.length ? caucUsdLiquid : caucUsdAll.filter((c) => c.monto > 0);
     const caucUsd = [...caucUsdPool].sort(
-      (a, b) => Math.abs(a.plazo - targetCaucUsd) - Math.abs(b.plazo - targetCaucUsd)
+      (a, b) => Math.abs(a.plazo - 30) - Math.abs(b.plazo - 30)
     )[0];
-    if (caucUsd && caucUsd.tna > 0 && (!daily || caucUsd.plazo <= 10)) {
+    if (!daily && caucUsd && caucUsd.tna > 0) {
       const feeTotal = amount * (alycFee > 0 ? Math.min(alycFee, 0.01) : 0);
       const finalNet = amount * Math.pow(1 + caucUsd.tna / 365, refDays) - feeTotal;
       options.push({
@@ -327,7 +335,7 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
         rateText: `TNA ${pct2(caucUsd.tna)}`,
         liq: `Al vencimiento (${caucUsd.plazo}d)`,
         risk: 'Muy bajo',
-        dailyOk: caucUsd.plazo <= 10,
+        dailyOk: false,
         riskTier: 'bajo',
         needsAlyc: true,
         feeTotal,
@@ -473,24 +481,51 @@ export function renderInvWizard(
           </div>`
         : '';
 
+      const optDays = activeOption.refDays || refDays;
+      const monthlyInf = isUsd
+        ? Math.pow(1 + 0.028, 1 / 12) - 1
+        : state.inv.inflation
+        ? state.inv.inflation.monthlyRate
+        : 0;
+      const realValue =
+        monthlyInf > 0
+          ? activeOption.finalNet / Math.pow(1 + monthlyInf, optDays / 30)
+          : null;
+      const beatsInf = realValue != null && realValue >= amount;
+      const infLineHtml =
+        realValue != null
+          ? `<div class="mt-3 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium ${
+              beatsInf
+                ? 'bg-[var(--bg-elevated)] border border-line text-ink'
+                : 'alert-amber'
+            }">
+              En plata de hoy equivale a <b class="num">${fmtMoney(realValue, currency)}</b>:
+              <b>${beatsInf ? 'le ganás a la inflación' : 'no le gana a la inflación (perdés poder de compra, pero menos que dejarla quieta)'}</b>
+              <span class="opacity-75">(${isUsd ? 'inflación EE.UU. est. ~2,8% anual' : `proyectando ${pct(monthlyInf)} mensual`}).</span>
+            </div>`
+          : '';
+
       resultHtml = `
         <div class="mt-5 card-em p-4 sm:p-5">
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div>
               <span class="inline-block text-[11px] font-bold badge-em rounded-full px-2.5 py-0.5 mb-1.5">Te conviene hoy · ${
-                daily ? 'disponible todos los días' : `riesgo ${riskPref === 'alto' ? 'medio/alto' : 'bajo'}`
+                daily ? 'disponible todos los días' : `riesgo ${riskPref === 'alto' ? 'moderado/alto' : 'bajo'}`
               }</span>
               <h3 class="text-lg sm:text-xl font-extrabold text-ink leading-snug">${esc(activeOption.name)}</h3>
               <p class="text-xs text-ink-2 mt-1 num">${esc(activeOption.rateText)} · Liquidez: ${esc(activeOption.liq)} · Riesgo: ${esc(activeOption.risk)}</p>
+              ${activeOption.noteExtra ? `<p class="text-xs text-ink-2 mt-1">${esc(activeOption.noteExtra)}</p>` : ''}
             </div>
             <div class="text-left sm:text-right">
-              <div class="text-xs text-mute">Ganancia estimada en ${refDays} días</div>
+              <div class="text-xs text-mute">Ganancia estimada en ${optDays} días</div>
               <div class="text-2xl sm:text-3xl font-extrabold num text-em">+${fmtMoney(activeOption.gainNet, currency)}</div>
               <div class="text-xs text-ink-2 num">Total: <b>${fmtMoney(activeOption.finalNet, currency)}</b>${
                 activeOption.feeTotal > 0 ? ` (comisión −${fmtMoney(activeOption.feeTotal, currency)})` : ''
               }</div>
             </div>
           </div>
+
+          ${infLineHtml}
 
           <div class="mt-4 pt-4 border-t border-line">
             <p class="text-sm font-bold text-ink mb-2.5">¿Tenés cuenta en ${esc(activeOption.shortProvider)}?</p>
