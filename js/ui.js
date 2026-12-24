@@ -634,7 +634,7 @@ export function renderInvestmentFunds(state, onSelectFund) {
         f.category === 'mercadoDinero' ? 'TNA hoy' : 'Rindió en 12 meses';
       return `<article class="card p-4 sm:p-5 flex flex-col justify-between ${
         isSelected ? 'rank-best' : ''
-      }">
+      }"${isStar ? ' style="border:2px solid #f59e0b"' : ''}>
         <div>
           ${isStar ? '<p class="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mb-2">⭐ Administradora grande y conocida <span class="font-normal text-mute">(no asegura más rendimiento)</span></p>' : ''}
           <div class="flex items-start justify-between gap-2">
