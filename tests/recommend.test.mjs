@@ -3,7 +3,7 @@
    Compatible con Node (node tests/recommend.test.mjs) y navegador.
    ========================================================== */
 
-import { recommendInvestments } from '../js/recommend.js';
+import { isCerTooShortForAnnualizedTir, recommendInvestments } from '../js/recommend.js';
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -295,7 +295,9 @@ export function runTests() {
     {
       name: '11. Caución separa tramo tasa fija vs estimación por renovación y cobra comisión proporcional',
       fn: () => {
+        // asOfDate 2026-12-29 + 90d = 2027-03-29 (lunes, hábil) -> entran 3 renovaciones enteras (90d)
         const fx = makeFixtureData({
+          asOfDate: '2026-12-29',
           caucionesArs: [
             { plazo: 30, tna: 0.28, monto: 20000000, fechaVencimiento: '2027-01-27' },
           ],
@@ -378,6 +380,222 @@ export function runTests() {
         assert(r.allocation.length === 2, 'Debe dividir en disponible + plazo');
         assert(r.allocation[0].amount + r.allocation[1].amount === 1000, 'La suma debe ser US$ 1.000');
         assert(r.primary.kind === 'mm', 'Con comisión 0,25%/30d (0,75% en 90d), MM USD debe ganar a caución 4% TNA');
+      },
+    },
+    {
+      name: '16. Caución: solo renovaciones enteras y sobrante a money market',
+      fn: () => {
+        // asOfDate 2026-12-28 + 50d = 2027-02-16. Caución 30d vence 2027-01-27 (miércoles).
+        // 1 tramo entero (30d) + 20d sobrantes en MM (TNA 22%).
+        const fx = makeFixtureData({
+          caucionesArs: [
+            { plazo: 30, tna: 0.28, monto: 20000000, fechaVencimiento: '2027-01-27' },
+          ],
+        });
+        const r = recommendInvestments({
+          currency: 'ARS', totalAmount: 1000000, liquidMode: 'none', horizonMode: 'days',
+          horizonDays: 50, alycFee: 0.0025, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        const c = r.eligible.find((o) => o.kind === 'caucion');
+        assert(c, 'Caución 30d debe ser elegible para plazo 50d');
+        assert(c.rolls === 1, `Esperaba 1 renovación entera, obtuve ${c.rolls}`);
+        assert(c.placedDays === 30, `placedDays esperado 30, obtuve ${c.placedDays}`);
+        assert(c.remMmDays === 20, `remMmDays esperado 20, obtuve ${c.remMmDays}`);
+        assert(c.fixedDays === 30 && c.estimatedDays === 20, `Esperaba fixed=30/est=20, obtuve ${c.fixedDays}/${c.estimatedDays}`);
+        assert(c.isFullyFixed === false, 'Con sobrante en MM no debe marcarse como 100% fija');
+        const expectedGross = 1000000 * (1 + (0.28 * 30) / 365) * Math.pow(1 + 0.22 / 365, 20);
+        const expectedFee = 1000000 * 0.0025 * (30 / 30);
+        assert(Math.abs(c.finalNet - (expectedGross - expectedFee)) < 0.01, `finalNet inesperado: ${c.finalNet}`);
+      },
+    },
+    {
+      name: '17. Plazo fijo: mínimo 30 días y el sobrante va a money market',
+      fn: () => {
+        // asOfDate 2026-12-28 + 45d = 2027-02-11. PF 30d cobra 2027-01-27 + 15d en MM.
+        const fx = makeFixtureData({
+          bestPf: { name: 'Banco Test', tna: 0.365, tnaNoClientes: 0.365, fecha: null },
+        });
+        const r = recommendInvestments({
+          currency: 'ARS', totalAmount: 1000000, liquidMode: 'none', horizonMode: 'days',
+          horizonDays: 45, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        const pf = r.eligible.find((o) => o.kind === 'pf');
+        assert(pf, 'PF debe ser elegible a 45d');
+        assert(pf.tranches === 1, `Esperaba 1 tramo de 30d, obtuve ${pf.tranches}`);
+        assert(pf.placedDays === 30 && pf.remMmDays === 15, `Esperaba placed=30/rem=15, obtuve ${pf.placedDays}/${pf.remMmDays}`);
+        assert(pf.isFullyFixed === false && pf.estimatedDays === 15, 'Con sobrante en MM no debe ser 100% fijo');
+        const expectedFinal = 1030000 * Math.pow(1 + 0.22 / 365, 15);
+        assert(Math.abs(pf.finalNet - expectedFinal) < 0.01, `PF finalNet esperado ${expectedFinal}, obtuve ${pf.finalNet}`);
+      },
+    },
+    {
+      name: '18. Plazo fijo: 26/03/27 (Viernes Santo) se corre al lunes y queda excluido',
+      fn: () => {
+        // 2027-02-24 + 30d = 2027-03-26 (Viernes Santo) -> acredita 2027-03-29 (lunes) > targetDate
+        const fx = makeFixtureData({
+          asOfDate: '2027-02-24',
+          mmDate: '2027-02-24',
+          holidays: [{ fecha: '2027-03-26', nombre: 'Viernes Santo' }],
+          bestPf: { name: 'Banco Test', tna: 0.30, tnaNoClientes: 0.28, fecha: null },
+        });
+        const r = recommendInvestments({
+          currency: 'ARS', totalAmount: 1000000, liquidMode: 'none', horizonMode: 'date',
+          targetDate: '2027-03-26', asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        assert(!r.eligible.some((o) => o.kind === 'pf'), 'PF que cae en Viernes Santo 26/03/27 debe excluirse');
+        const rej = r.rejected.find((o) => o.id === 'pf');
+        assert(rej && /29\/03\/27/.test(rej.reason), `Debe explicar que se acredita el 29/03/27, motivo: ${rej?.reason}`);
+      },
+    },
+    {
+      name: '19. Fecha pasada o inválida: avisa y NO calcula con 90 días',
+      fn: () => {
+        const fx = makeFixtureData({ asOfDate: '2026-12-28' });
+        const rPast = recommendInvestments({
+          currency: 'ARS', totalAmount: 1000000, liquidMode: 'none', horizonMode: 'date',
+          targetDate: '2026-12-20', asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        assert(rPast.invalidHorizon === true, 'Fecha pasada debe marcar invalidHorizon=true');
+        assert(rPast.horizonDays === null && rPast.targetDate === null, 'No debe usar 90 días para fecha pasada');
+        assert(rPast.allocation.length === 0, 'No debe devolver asignaciones para fecha pasada');
+        assert(rPast.warnings.length > 0, 'Debe incluir aviso claro');
+
+        const rBad = recommendInvestments({
+          currency: 'ARS', totalAmount: 1000000, liquidMode: 'none', horizonMode: 'date',
+          targetDate: 'fecha-invalida', asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        assert(rBad.invalidHorizon === true && rBad.horizonDays === null, 'Fecha inválida debe marcar invalidHorizon=true');
+      },
+    },
+    {
+      name: '20. LECAP: interés fijo hasta el vencimiento, no hasta el cobro',
+      fn: () => {
+        // asOfDate 2026-12-28. Vence sábado 2027-01-09 (12d), cobra lunes 2027-01-11 (14d).
+        // targetDate 2027-01-12 -> 1 día sobrante en MM desde el cobro.
+        const fx = makeFixtureData({
+          asOfDate: '2026-12-28',
+          letras: [
+            { ticker: 'WKND1', maturity: '2027-01-09', tna: 0.30, tea: 0.365, tem: 0.026 },
+          ],
+        });
+        const r = recommendInvestments({
+          currency: 'ARS', totalAmount: 1000000, liquidMode: 'none', horizonMode: 'date',
+          targetDate: '2027-01-12', alycFee: 0, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        const l = r.eligible.find((o) => o.kind === 'lecap');
+        assert(l, 'LECAP que cobra el lunes 11/01 debe ser elegible para targetDate 12/01');
+        assert(l.fixedDays === 12, `Interés fijo debe calcularse por 12d hasta vencimiento, obtuve ${l.fixedDays}`);
+        assert(l.estimatedDays === 1, `Días sobrantes desde el cobro deben ser 1, obtuve ${l.estimatedDays}`);
+        const expectedFixedGain = 1000000 * (Math.pow(1 + 0.365, 12 / 365) - 1);
+        assert(Math.abs(l.fixedGain - expectedFixedGain) < 0.01, `fixedGain esperado ${expectedFixedGain}, obtuve ${l.fixedGain}`);
+      },
+    },
+    {
+      name: '21. CER: corte por días al vencimiento excluye títulos cortos (ej. X29E7 con 34d) y acepta >= 60d',
+      fn: () => {
+        assert(isCerTooShortForAnnualizedTir(34) === true, 'X29E7 (34d) debe excluirse por rezago CER (< 60d)');
+        assert(isCerTooShortForAnnualizedTir(59) === true, '59 días debe excluirse (< 60d)');
+        assert(isCerTooShortForAnnualizedTir(60) === false, '60 días debe aceptarse');
+        assert(isCerTooShortForAnnualizedTir(95) === false, 'TZXM7 (95d) debe aceptarse');
+      },
+    },
+    {
+      name: '22. Ganancia muy chica: avisa claro cuando la ganancia neta es < 0,2% del monto',
+      fn: () => {
+        // USD MM 1% TNA a 30d: 1000 * ((1 + 0.01/365)^30 - 1) ≈ 0.82 USD (< 0.2% de 1000 = 2 USD)
+        const fx = makeFixtureData();
+        fx.alternatives.bestMmUsd = { base: 'MM USD', brand: 'FCI USD', tna: 0.01, fecha: '2026-12-23' };
+        const r = recommendInvestments({
+          currency: 'USD', totalAmount: 1000, liquidMode: 'none', horizonMode: 'days',
+          horizonDays: 30, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        assert(r.smallGain === true, 'Debe marcar smallGain=true cuando la ganancia es < 0,2%');
+        assert(r.warnings.some((w) => /muy chica/i.test(w)), 'Debe emitir aviso claro de ganancia muy chica');
+      },
+    },
+    {
+      name: '23. Mismo instrumento en ambos tramos: el motor devuelve los 2 tramos que suman el total',
+      fn: () => {
+        // Plazo 15d -> PF excluido, sin LECAP ni caución -> ambos tramos van a Money Market
+        const fx = makeFixtureData();
+        const r = recommendInvestments({
+          currency: 'ARS', totalAmount: 1500000, liquidMode: 'partial', liquidAmount: 500000,
+          horizonMode: 'days', horizonDays: 15, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        assert(r.allocation.length === 2, `El motor debe seguir devolviendo 2 tramos, obtuve ${r.allocation.length}`);
+        assert(r.allocation[0].option.kind === 'mm' && r.allocation[1].option.kind === 'mm', 'Ambos tramos deben ser MM');
+        const sum = r.allocation.reduce((s, a) => s + a.amount, 0);
+        assert(sum === 1500000, `La suma debe ser 1500000, obtuve ${sum}`);
+      },
+    },
+    {
+      name: '24. Caución: si el 3er tramo cae domingo (28/03/27), hace 2 renovaciones y cobra 5000',
+      fn: () => {
+        const fx = makeFixtureData({
+          asOfDate: '2026-12-28',
+          caucionesArs: [
+            { plazo: 30, tna: 0.28, monto: 20000000, fechaVencimiento: '2027-01-27' },
+          ],
+        });
+        const r = recommendInvestments({
+          currency: 'ARS', totalAmount: 1000000, liquidMode: 'none', horizonMode: 'days',
+          horizonDays: 90, alycFee: 0.0025, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        const c = r.eligible.find((o) => o.kind === 'caucion');
+        assert(c, 'Caución 30d debe ser elegible');
+        assert(c.rolls === 2 && c.placedDays === 60 && c.remMmDays === 30, `Esperaba 2 rolls/60d/30d MM, obtuve ${c.rolls}/${c.placedDays}/${c.remMmDays}`);
+        assert(Math.abs(c.feeTotal - 5000) < 0.01, `Comisión esperada 5000, obtuve ${c.feeTotal}`);
+      },
+    },
+    {
+      name: '25. Plazo fijo 90d hasta 26/03/27 (Viernes Santo) con feriados reales: solo 2 tramos + 30d MM',
+      fn: () => {
+        const liveHolidays2027 = [
+          { fecha: '2027-01-01', tipo: 'inamovible', nombre: 'Año nuevo' },
+          { fecha: '2027-02-08', tipo: 'inamovible', nombre: 'Carnaval' },
+          { fecha: '2027-02-09', tipo: 'inamovible', nombre: 'Carnaval' },
+          { fecha: '2027-03-24', tipo: 'inamovible', nombre: 'Día de la Memoria' },
+          { fecha: '2027-03-26', tipo: 'inamovible', nombre: 'Viernes Santo' },
+        ];
+        const fx = makeFixtureData({
+          asOfDate: '2026-12-26',
+          mmDate: '2026-12-23',
+          holidays: liveHolidays2027,
+          bestPf: { name: 'BANCO DE COMERCIO S.A.', tna: 0.2425, tnaNoClientes: 0.2425, fecha: null },
+        });
+        fx.alternatives.bestMmArs.tna = 0.1959;
+        const r = recommendInvestments({
+          currency: 'ARS', totalAmount: 1500000, liquidMode: 'none', horizonMode: 'days',
+          horizonDays: 90, asOfDate: fx.asOfDate, holidays: liveHolidays2027, data: fx,
+        });
+        const pf = r.eligible.find((o) => o.kind === 'pf');
+        assert(pf, 'PF debe ser elegible');
+        assert(pf.tranches === 2, `Esperaba 2 tramos de PF (el 3ro cae Viernes Santo), obtuve ${pf.tranches}`);
+        assert(pf.placedDays === 60 && pf.remMmDays === 30, `Esperaba 60d PF + 30d MM, obtuve ${pf.placedDays}/${pf.remMmDays}`);
+        assert(/no clientes/i.test(pf.why), `Debe aclarar si admite no clientes, obtuve: ${pf.why}`);
+      },
+    },
+    {
+      name: '26. Comisión anual prorrateada en USD: caución USD 30d (1,5% TNA) gana a MM USD (0,5% TNA)',
+      fn: () => {
+        const fx = makeFixtureData({
+          asOfDate: '2026-12-26',
+          mmDate: '2026-12-23',
+          holidays: [{ fecha: '2027-03-26', nombre: 'Viernes Santo' }],
+        });
+        fx.alternatives.bestMmUsd = { base: 'Fima Premium Dólares', brand: 'Galicia', tna: 0.005, fecha: '2026-12-23' };
+        fx.alternatives.caucionesUsd = [
+          { plazo: 30, tna: 0.015, monto: 3058755, fechaVencimiento: '2027-01-27' },
+        ];
+        const r = recommendInvestments({
+          currency: 'USD', totalAmount: 1000, liquidMode: 'none', horizonMode: 'days',
+          horizonDays: 90, caucionFeeAnnual: 0.005, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+        });
+        const c = r.eligible.find((o) => o.kind === 'caucion-usd');
+        assert(c, 'Caución USD debe ser elegible');
+        const expectedFee = 1000 * 0.005 * (60 / 365);
+        assert(Math.abs(c.feeTotal - expectedFee) < 0.01, `Comisión anual prorrateada esperada ${expectedFee}, obtuve ${c.feeTotal}`);
+        assert(r.primary.kind === 'caucion-usd', `Con 0,5% anual prorrateado debe ganar caución USD, ganó ${r.primary.kind}`);
       },
     },
   ];

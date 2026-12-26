@@ -8,6 +8,13 @@ import { INVESTMENT_PARAMS } from './config.js';
 const MS_PER_DAY = 86400000;
 const DAYS_PER_MONTH = 365 / 12;
 
+export function isCerTooShortForAnnualizedTir(
+  daysToMaturity,
+  minDays = INVESTMENT_PARAMS.minCerDaysToMaturity || 60
+) {
+  return !(Number.isFinite(daysToMaturity) && daysToMaturity >= minDays);
+}
+
 /* ---------- Utilidades puras de fecha y calendario hábil ---------- */
 export function parseIsoDate(iso) {
   if (!iso || typeof iso !== 'string') return null;
@@ -152,6 +159,7 @@ export function recommendInvestments({
   horizonDays: rawHorizonDays = 90,
   targetDate: rawTargetDate = '',
   alycFee = INVESTMENT_PARAMS.defaultAlycFee,
+  caucionFeeAnnual = null,
   asOfDate = toIsoDate(new Date()),
   holidays = [],
   data = {},
@@ -481,9 +489,11 @@ export function recommendInvestments({
             const gainNet = finalGross - investAmount;
             const estimatedGain = Math.max(0, gainNet - firstTrancheGain);
             const noClientNote =
-              pf.tnaNoClientes != null && Math.abs(pf.tnaNoClientes - pf.tna) > 0.001
-                ? ` Para no clientes informa ${pctLabel(pf.tnaNoClientes)} TNA.`
-                : '';
+              pf.tnaNoClientes != null
+                ? Math.abs(pf.tnaNoClientes - pf.tna) > 0.001
+                  ? ` Admite no clientes (${pctLabel(pf.tnaNoClientes)} TNA).`
+                  : ` Admite no clientes (misma tasa TNA ${pctLabel(pf.tnaNoClientes)}).`
+                : ' Verificar si admite no clientes.';
             const basisParts = [
               `Tasa fija en el primer tramo de 30d (cobra el ${fmtShortDate(firstSettle)})`,
             ];
@@ -605,7 +615,12 @@ export function recommendInvestments({
               }
               const placedDays = rolls * cauc.plazo;
               const remDays = Math.max(0, daysBetweenIso(lastSettle, targetDate));
-              const feeTotal = alycFee > 0 ? investAmount * alycFee * (placedDays / 30) : 0;
+              const feeTotal =
+                caucionFeeAnnual != null
+                  ? investAmount * Math.max(0, caucionFeeAnnual) * (placedDays / 365)
+                  : alycFee > 0
+                  ? investAmount * alycFee * (placedDays / 30)
+                  : 0;
               const finalGross =
                 remDays > 0 && mmTna > 0
                   ? cValue * Math.pow(1 + mmTna / 365, remDays)
@@ -782,8 +797,9 @@ export function recommendInvestments({
       const cerMeta = srcMeta.bonosCer || {};
       const cerFresh = checkDailyFreshness(cerMeta.date || null, asOfIso, holidaySet, maxBizAge);
       if (cerMeta.excludedOutliers?.length) {
+        const minCerDays = INVESTMENT_PARAMS.minCerDaysToMaturity || 60;
         warnings.push(
-          `Bonos/LECER excluidos por TIR real anualizada atípica (plazo corto/rezago CER): ${cerMeta.excludedOutliers.join(', ')}.`
+          `Bonos/LECER excluidos por vencer en menos de ${minCerDays} días (el rezago del índice CER distorsiona la TIR real anualizada): ${cerMeta.excludedOutliers.join(', ')}.`
         );
       }
       if (alternatives.bonosCer?.length && cerFresh.ok) {
@@ -908,7 +924,12 @@ export function recommendInvestments({
               }
               const placedDays = rolls * cauc.plazo;
               const remDays = Math.max(0, daysBetweenIso(lastSettle, targetDate));
-              const feeTotal = alycFee > 0 ? investAmount * alycFee * (placedDays / 30) : 0;
+              const feeTotal =
+                caucionFeeAnnual != null
+                  ? investAmount * Math.max(0, caucionFeeAnnual) * (placedDays / 365)
+                  : alycFee > 0
+                  ? investAmount * alycFee * (placedDays / 30)
+                  : 0;
               const finalGross =
                 remDays > 0 && mmTna > 0
                   ? cValue * Math.pow(1 + mmTna / 365, remDays)
@@ -1049,6 +1070,23 @@ export function recommendInvestments({
   const totalGainNet = allocation.reduce((s, a) => s + a.option.gainNet, 0);
   const totalFinalNet = allocation.reduce((s, a) => s + a.option.finalNet, 0);
 
+  // Aviso claro cuando la ganancia neta proyectada es muy chica (o negativa)
+  const smallGainRatio = INVESTMENT_PARAMS.smallGainRatio ?? 0.002;
+  let smallGain = false;
+  if (headlineOption && total > 0) {
+    if (totalGainNet <= 0) {
+      smallGain = true;
+      warnings.push(
+        'La ganancia neta proyectada es nula o negativa: con estos datos y comisiones no te conviene inmovilizar la plata.'
+      );
+    } else if (totalGainNet < total * smallGainRatio) {
+      smallGain = true;
+      warnings.push(
+        `La ganancia neta proyectada es muy chica (menos del ${(smallGainRatio * 100).toLocaleString('es-AR')}% del monto total): evaluá si vale la pena inmovilizar la plata o hacer el trámite.`
+      );
+    }
+  }
+
   return {
     currency: cur,
     asOfDate: asOfIso,
@@ -1067,6 +1105,7 @@ export function recommendInvestments({
     sources,
     inflationSummary,
     notWorthOpeningAccount,
+    smallGain,
     totals: {
       gainNet: totalGainNet,
       finalNet: totalFinalNet,

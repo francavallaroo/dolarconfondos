@@ -5,6 +5,7 @@
 import {
   API,
   FUND_BRANDS,
+  INVESTMENT_PARAMS,
   arNow,
   asRate,
   isUsdFund,
@@ -13,6 +14,7 @@ import {
   pretty,
   ymd,
 } from './config.js';
+import { isCerTooShortForAnnualizedTir } from './recommend.js';
 import { getCached, setCached } from './storage.js';
 
 export async function getJSON(url, timeoutMs = 12000) {
@@ -699,7 +701,8 @@ function normalizeLetras(raw) {
 function normalizeBonosCer(raw) {
   const list = raw && Array.isArray(raw.bonos) ? raw.bonos : [];
   const updatedAt = (raw && raw.fechaActualizacion) || null;
-  const now = Date.now();
+  const asOfMs = Date.parse(arNow().date);
+  const minDays = INVESTMENT_PARAMS.minCerDaysToMaturity || 60;
   let excludedCount = 0;
   const excludedOutliers = [];
   const items = list
@@ -709,15 +712,18 @@ function normalizeBonosCer(raw) {
       const vol = num(x && x.volumen) || 0;
       const mat = String((x && x.fechaVencimiento) || '').slice(0, 10);
       const matMs = Date.parse(mat);
-      const days = Number.isFinite(matMs) ? Math.round((matMs - now) / 864e5) : null;
+      const days = Number.isFinite(matMs) && Number.isFinite(asOfMs)
+        ? Math.round((matMs - asOfMs) / 864e5)
+        : null;
       if (!ticker || /D$|C$/i.test(ticker) || !(vol > 0) || !(days > 0) || tir == null || tir < -0.1) {
         excludedCount++;
         return null;
       }
-      // En LECER muy cortas (ej. X29E7) la TIR real anualizada se distorsiona por rezago CER / plazo corto
-      if (tir > 0.18) {
+      // Corte por días al vencimiento: por el rezago del índice CER (~10 días hábiles + rezago IPC INDEC ≈ 45-60d),
+      // anualizar la TIR real de títulos muy cortos (ej. X29E7) distorsiona la tasa.
+      if (isCerTooShortForAnnualizedTir(days, minDays)) {
         excludedCount++;
-        excludedOutliers.push(`${ticker} (${(tir * 100).toFixed(2)}% TIR real)`);
+        excludedOutliers.push(`${ticker} (${days}d al venc., mín. ${minDays}d)`);
         return null;
       }
       return {

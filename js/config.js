@@ -27,9 +27,19 @@ export const API = {
 export const INVESTMENT_PARAMS = {
   maxBusinessDaysAge: 5, // Regla de frescura solo para datos diarios
   minExtraRatioVsMm: 0.005, // 0,5% neto sobre el tramo invertido para justificar abrir cuenta/ALyC
+  smallGainRatio: 0.002, // 0,2% neto sobre el monto total: por debajo se avisa que la ganancia es muy chica
+  minCerDaysToMaturity: 60, // Corte por rezago CER (~10 días hábiles + rezago IPC INDEC ≈ 45-60 días)
   horizonOptions: [30, 90, 180, 365],
   alycFeeOptions: [0, 0.0025, 0.005],
   defaultAlycFee: 0.0025,
+  defaultCaucionFeeAnnual: {
+    ARS: 0.01, // 1,0% anual prorrateado por días (supuesto editable)
+    USD: 0.005, // 0,5% anual prorrateado por días (supuesto editable)
+  },
+  caucionFeeAnnualOptions: {
+    ARS: [0, 0.005, 0.01, 0.02],
+    USD: [0, 0.001, 0.005, 0.01],
+  },
   fees: {
     mm: {
       value: 0,
@@ -42,15 +52,32 @@ export const INVESTMENT_PARAMS = {
       date: '2026-12-26',
     },
     alycDefault: {
-      value: 0.0025, // 0,25% por operación (editable por el usuario)
-      source: 'Estimación típica de referencia (0%–0,5% + derechos de mercado); verificar en tu ALyC',
+      value: 0.0025, // 0,25% por operación (ej. compra de LECAP) — supuesto editable
+      isAssumption: true,
+      label: 'Supuesto editable (puede cambiar qué opción gana)',
+      source:
+        'Varía por ALyC. Para cauciones se usa tasa anual por moneda prorrateada por días (ref. web 26/12/2026: Balanz digital hasta 0,50% anual ARS / 0,10% USD; IOL ~1,8% anual ARS; PPI 2% + IVA anual ARS / hasta 1% + IVA USD). Revisar en tu broker.',
+      date: '2026-12-26',
+    },
+    caucionAnnual: {
+      ARS: 0.01,
+      USD: 0.005,
+      isAssumption: true,
+      label: 'Supuesto editable anual prorrateado por días (puede cambiar qué opción gana)',
+      source:
+        'Ref. web 26/12/2026: Balanz digital hasta 0,50% anual ARS / 0,10% USD; IOL ~1,8% anual ARS; PPI 2% + IVA anual ARS / hasta 1% + IVA USD (+ derechos BYMA e IVA). Revisar en tu broker.',
       date: '2026-12-26',
     },
   },
   minAmounts: {
     ARS: {
       mm: { value: null, source: 'Varía según billetera/FCI', date: null },
-      pf: { value: 1000, source: 'Mínimo habitual BCRA/bancos (puede variar por entidad)', date: '2026-12-26' },
+      pf: {
+        value: null,
+        source:
+          'No confirmado un mínimo único (el BCRA fija el plazo mínimo de 30 días, no el monto; cada banco define el suyo). Consultar en tu banco.',
+        date: '2026-12-26',
+      },
       caucion: { value: null, source: 'Varía según ALyC', date: null },
       lecap: { value: null, source: 'Varía según precio del VN y mínimo de la ALyC', date: null },
       cer: { value: null, source: 'Varía según precio del bono y mínimo de la ALyC', date: null },

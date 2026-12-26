@@ -944,6 +944,7 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
   }
 
   // Motor único: exactamente el mismo resultado que el asistente
+  const caucionFeeAnnual = INVESTMENT_PARAMS.defaultCaucionFeeAnnual?.[currency] ?? null;
   const rec = recommendInvestments({
     currency,
     totalAmount: amount,
@@ -953,13 +954,25 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
     horizonDays: horizon,
     targetDate,
     alycFee,
+    caucionFeeAnnual,
     asOfDate: arNow().date,
     holidays: alternatives.holidays || state.dollar?.holidays || [],
     data: { alternatives, inflation, funds },
   });
 
+  if (rec.invalidHorizon) {
+    out.innerHTML = `<div class="rounded-xl p-4 alert-amber text-sm leading-relaxed">
+      ${rec.warnings.map((w) => `⚠ ${esc(w)}`).join('<br>')}
+      <p class="text-xs mt-1.5 opacity-85">Elegí una fecha futura válida para comparar opciones. No calculamos con ningún plazo por defecto.</p>
+    </div>`;
+    return;
+  }
+
   const hLabel = rec.horizonDays === 365 ? '1 año' : `${rec.horizonDays} días`;
   const primary = rec.primary;
+  const sameInstrument =
+    rec.allocation.length === 2 &&
+    rec.allocation[0].option.kind === rec.allocation[1].option.kind;
 
   // Veredicto (usa exactamente la misma salida que el asistente)
   const infVerdict =
@@ -984,7 +997,9 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
         <div class="text-xs font-bold uppercase tracking-wide text-em mb-1">La opción que más proyecta hoy · ${fmtMoney(rec.totalAmount, currency)} a ${hLabel}</div>
         <p class="text-sm sm:text-base text-ink leading-relaxed">
           ${
-            rec.allocation.length > 1
+            sameInstrument
+              ? `<b>${fmtMoney(rec.totalAmount, currency)}</b> en <b>${esc(primary.name)}</b>`
+              : rec.allocation.length > 1
               ? rec.allocation
                   .map(
                     (a) =>
@@ -1157,6 +1172,8 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
 
   out.innerHTML = `${verdictHtml}<div class="space-y-2.5">${cardsHtml}</div>${rejectedHtml}${riskAltHtml}${extrasHtml}
     <p class="text-[11px] text-mute mt-3 leading-relaxed">
-      Cálculo orientativo antes de impuestos y derechos de mercado (aprox. 0,05%–0,1% extra según ALyC). Las tasas de caución y LECAP cambian durante la rueda bursátil.
+      La comisión de ALyC es un <b>supuesto editable</b> (en cauciones: ${(
+        ((INVESTMENT_PARAMS.defaultCaucionFeeAnnual?.[currency] ?? 0.01) * 100)
+      ).toLocaleString('es-AR', { maximumFractionDigits: 2 })}% anual prorrateado por días en ${currency}; puede cambiar qué opción gana). Cálculo orientativo antes de impuestos y derechos de mercado. Las tasas de caución y LECAP cambian durante la rueda bursátil.
     </p>`;
 }

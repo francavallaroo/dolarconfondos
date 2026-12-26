@@ -164,6 +164,7 @@ export function renderInvWizard(
   const liquidAmount = isUsd ? liquidAmountUsd : liquidAmountArs;
   const wiz = state.inv.wizard || { hasAccount: null, pickedId: null };
   const asOfDate = arNow().date;
+  const caucionFeeAnnual = INVESTMENT_PARAMS.defaultCaucionFeeAnnual?.[currency] ?? null;
 
   const rec = alternatives
     ? recommendInvestments({
@@ -175,6 +176,7 @@ export function renderInvWizard(
         horizonDays: horizon,
         targetDate,
         alycFee,
+        caucionFeeAnnual,
         asOfDate,
         holidays: alternatives.holidays || state.dollar?.holidays || [],
         data: { alternatives, inflation, funds },
@@ -200,144 +202,176 @@ export function renderInvWizard(
           .join('')}</div>`
       : '';
 
-    const allocationHtml = rec.allocation.length
-      ? `<div class="grid grid-cols-1 sm:grid-cols-${rec.allocation.length > 1 ? '2' : '1'} gap-3 mt-3">
-          ${rec.allocation
-            .map(
-              (a) => `<div class="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-line">
-                <div class="text-[11px] font-bold uppercase tracking-wide text-mute">${esc(a.label)}</div>
-                <div class="text-xl font-extrabold num text-ink mt-0.5">${fmtMoney(a.amount, currency)}</div>
-                <div class="text-sm font-bold text-em mt-0.5">${esc(a.option.name)}</div>
-                <div class="text-xs text-mute num mt-0.5">${esc(a.option.rateText)} · ${esc(a.option.liq)} · Mín.: ${esc(fmtMinAmount(a.option, currency))}</div>
-                <div class="text-[11px] text-ink-2 mt-1">${esc(a.option.rateBasis)}</div>
-              </div>`
-            )
-            .join('')}
-        </div>`
-      : `<p class="text-sm text-ink-2 mt-2">No hay instrumentos elegibles con los datos y el plazo actuales.</p>`;
+    if (rec.invalidHorizon) {
+      resultHtml = `
+        ${warningsHtml}
+        <div class="mt-4 card-subtle p-4 text-sm text-ink-2">
+          Elegí una fecha futura válida para ver tu recomendación. No calculamos con ningún plazo por defecto.
+        </div>`;
+    } else {
+      // Solo en la pantalla: si los dos tramos van al mismo instrumento, mostrar una sola tarjeta
+      const sameInstrument =
+        rec.allocation.length === 2 &&
+        rec.allocation[0].option.kind === rec.allocation[1].option.kind;
+      const displayCards = sameInstrument
+        ? [
+            {
+              label: 'Todo en el mismo lugar',
+              amount: rec.allocation[0].amount + rec.allocation[1].amount,
+              subNote: `Incluye ${fmtMoney(rec.allocation[0].amount, currency)} siempre disponible y ${fmtMoney(rec.allocation[1].amount, currency)} para ${rec.horizonDays} días (hasta ${fmtShortDate(rec.targetDate)}).`,
+              option: rec.allocation[1].option,
+            },
+          ]
+        : rec.allocation.map((a) => ({ ...a, subNote: null }));
 
-    const infHtml = rec.inflationSummary
-      ? (() => {
-          const rf = rec.totals.realFinal;
-          const beats = rf != null && rf >= rec.totalAmount;
-          const labelText = rec.inflationSummary.isAssumption
-            ? rec.inflationSummary.label
-            : `inflación de ${rec.inflationSummary.label} (${pct2(rec.inflationSummary.monthlyRate)} mensual)`;
-          return rf != null
-            ? `<div class="mt-3 px-3 py-2 rounded-xl text-xs font-medium ${
-                beats ? 'bg-[var(--bg-elevated)] border border-line text-ink' : 'alert-amber'
-              }">
-                En plata de hoy equivale a <b class="num">${fmtMoney(rf, currency)}</b>:
-                <b>${beats ? 'le ganás a la inflación' : 'no le gana a la inflación'}</b>
-                <span class="opacity-80">(${esc(labelText)}).</span>
-              </div>`
-            : '';
-        })()
-      : '';
-
-    const whyNotHtml = rec.rejected.length
-      ? `<div class="mt-4 pt-3 border-t border-line">
-          <h4 class="text-xs font-bold uppercase tracking-wide text-mute mb-1.5">Por qué no las otras</h4>
-          <ul class="space-y-1 text-xs text-ink-2 list-disc pl-4 leading-relaxed">
-            ${rec.rejected.map((r) => `<li><b>${esc(r.name)}:</b> ${esc(r.reason)}</li>`).join('')}
-          </ul>
-        </div>`
-      : '';
-
-    const riskBoxHtml = rec.riskAlternatives.length
-      ? `<div class="mt-4 p-4 rounded-xl bg-[var(--bg-subtle)] border border-line">
-          <div class="text-[11px] font-bold uppercase tracking-wide text-mute mb-1">Alternativa con riesgo (no es la recomendación principal)</div>
-          <div class="space-y-2 mt-2">
-            ${rec.riskAlternatives
+      const allocationHtml = displayCards.length
+        ? `<div class="grid grid-cols-1 sm:grid-cols-${displayCards.length > 1 ? '2' : '1'} gap-3 mt-3">
+            ${displayCards
               .map(
-                (ra) => `<div class="p-3 rounded-xl bg-[var(--bg-elevated)] border border-line">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <b class="text-sm text-ink">${esc(ra.name)}</b>
-                    <span class="text-[11px] font-semibold badge-muted rounded-full px-2 py-0.5">Riesgo: ${esc(ra.risk)}</span>
-                  </div>
-                  <div class="text-xs text-mute num mt-0.5">${esc(ra.rateText)} · ${esc(ra.liq)} · Mín.: ${esc(ra.minAmountDisplay)}</div>
-                  <p class="text-xs text-ink-2 mt-1">${esc(ra.why)} <b>Riesgo:</b> ${esc(ra.risks)}</p>
+                (a) => `<div class="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-line">
+                  <div class="text-[11px] font-bold uppercase tracking-wide text-mute">${esc(a.label)}</div>
+                  <div class="text-xl font-extrabold num text-ink mt-0.5">${fmtMoney(a.amount, currency)}</div>
+                  <div class="text-sm font-bold text-em mt-0.5">${esc(a.option.name)}</div>
+                  ${a.subNote ? `<div class="text-xs text-ink-2 mt-0.5">${esc(a.subNote)}</div>` : ''}
+                  <div class="text-xs text-mute num mt-0.5">${esc(a.option.rateText)} · ${esc(a.option.liq)} · Mín.: ${esc(fmtMinAmount(a.option, currency))}</div>
+                  <div class="text-[11px] text-ink-2 mt-1">${esc(a.option.rateBasis)}</div>
                 </div>`
               )
               .join('')}
-          </div>
-        </div>`
-      : '';
+          </div>`
+        : `<p class="text-sm text-ink-2 mt-2">No hay instrumentos elegibles con los datos y el plazo actuales.</p>`;
 
-    const stepsHtml =
-      isHave && primary
-        ? `<div class="mt-3 p-4 rounded-xl bg-[var(--bg-elevated)] border border-line">
-            <div class="text-xs font-bold uppercase tracking-wide text-em mb-2">Cómo hacerlo hoy (${esc(primary.provider)})</div>
-            <ol class="list-decimal pl-5 space-y-1.5 text-sm text-ink leading-relaxed">
-              ${getInvestmentSteps(primary, primary.amount, currency).map((s) => `<li>${s}</li>`).join('')}
-            </ol>
+      const infHtml = rec.inflationSummary
+        ? (() => {
+            const rf = rec.totals.realFinal;
+            const beats = rf != null && rf >= rec.totalAmount;
+            const labelText = rec.inflationSummary.isAssumption
+              ? rec.inflationSummary.label
+              : `inflación de ${rec.inflationSummary.label} (${pct2(rec.inflationSummary.monthlyRate)} mensual)`;
+            return rf != null
+              ? `<div class="mt-3 px-3 py-2 rounded-xl text-xs font-medium ${
+                  beats ? 'bg-[var(--bg-elevated)] border border-line text-ink' : 'alert-amber'
+                }">
+                  En plata de hoy equivale a <b class="num">${fmtMoney(rf, currency)}</b>:
+                  <b>${beats ? 'le ganás a la inflación' : 'no le gana a la inflación'}</b>
+                  <span class="opacity-80">(${esc(labelText)}).</span>
+                </div>`
+              : '';
+          })()
+        : '';
+
+      const whyNotHtml = rec.rejected.length
+        ? `<div class="mt-4 pt-3 border-t border-line">
+            <h4 class="text-xs font-bold uppercase tracking-wide text-mute mb-1.5">Por qué no las otras</h4>
+            <ul class="space-y-1 text-xs text-ink-2 list-disc pl-4 leading-relaxed">
+              ${rec.rejected.map((r) => `<li><b>${esc(r.name)}:</b> ${esc(r.reason)}</li>`).join('')}
+            </ul>
           </div>`
         : '';
 
-    const sourcesHtml = rec.sources.length
-      ? `<details class="mt-4 pt-3 border-t border-line text-xs text-mute">
-          <summary class="flex justify-between items-center font-semibold text-ink-2 cursor-pointer">
-            <span>Fuente y fecha de cada dato</span>
-            <span class="chev transition-transform">⌄</span>
-          </summary>
-          <ul class="mt-2 space-y-1 list-disc pl-4">
-            ${rec.sources
-              .map(
-                (s) => `<li><b>${esc(s.label)}:</b> ${esc(s.name)} — <i>${esc(s.dateLabel)}</i>${
-                  s.note ? ` (${esc(s.note)})` : ''
-                }</li>`
-              )
-              .join('')}
-          </ul>
-        </details>`
-      : '';
+      const riskBoxHtml = rec.riskAlternatives.length
+        ? `<div class="mt-4 p-4 rounded-xl bg-[var(--bg-subtle)] border border-line">
+            <div class="text-[11px] font-bold uppercase tracking-wide text-mute mb-1">Alternativa con riesgo (no es la recomendación principal)</div>
+            <div class="space-y-2 mt-2">
+              ${rec.riskAlternatives
+                .map(
+                  (ra) => `<div class="p-3 rounded-xl bg-[var(--bg-elevated)] border border-line">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <b class="text-sm text-ink">${esc(ra.name)}</b>
+                      <span class="text-[11px] font-semibold badge-muted rounded-full px-2 py-0.5">Riesgo: ${esc(ra.risk)}</span>
+                    </div>
+                    <div class="text-xs text-mute num mt-0.5">${esc(ra.rateText)} · ${esc(ra.liq)} · Mín.: ${esc(ra.minAmountDisplay)}</div>
+                    <p class="text-xs text-ink-2 mt-1">${esc(ra.why)} <b>Riesgo:</b> ${esc(ra.risks)}</p>
+                  </div>`
+                )
+                .join('')}
+            </div>
+          </div>`
+        : '';
 
-    resultHtml = `
-      ${warningsHtml}
-      <div class="mt-4 card-em p-4 sm:p-5">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <span class="inline-block text-[11px] font-bold badge-em rounded-full px-2.5 py-0.5 mb-1.5">La opción que más proyecta hoy</span>
-            <h3 class="text-lg sm:text-xl font-extrabold text-ink leading-snug">Qué hacer con tus ${fmtMoney(totalAmount, currency)}</h3>
-            <p class="text-xs text-ink-2 mt-0.5">Plazo: ${rec.horizonDays} días (hasta ${fmtShortDate(rec.targetDate)}) · Total asignado: <b class="num">${fmtMoney(rec.liquidAmount + rec.investAmount, currency)}</b></p>
+      const stepsHtml =
+        isHave && primary
+          ? `<div class="mt-3 p-4 rounded-xl bg-[var(--bg-elevated)] border border-line">
+              <div class="text-xs font-bold uppercase tracking-wide text-em mb-2">Cómo hacerlo hoy (${esc(primary.provider)})</div>
+              <ol class="list-decimal pl-5 space-y-1.5 text-sm text-ink leading-relaxed">
+                ${getInvestmentSteps(primary, primary.amount, currency).map((s) => `<li>${s}</li>`).join('')}
+              </ol>
+            </div>`
+          : '';
+
+      const sourcesHtml = rec.sources.length
+        ? `<details class="mt-4 pt-3 border-t border-line text-xs text-mute">
+            <summary class="flex justify-between items-center font-semibold text-ink-2 cursor-pointer">
+              <span>Fuente y fecha de cada dato</span>
+              <span class="chev transition-transform">⌄</span>
+            </summary>
+            <ul class="mt-2 space-y-1 list-disc pl-4">
+              ${rec.sources
+                .map(
+                  (s) => `<li><b>${esc(s.label)}:</b> ${esc(s.name)} — <i>${esc(s.dateLabel)}</i>${
+                    s.note ? ` (${esc(s.note)})` : ''
+                  }</li>`
+                )
+                .join('')}
+            </ul>
+          </details>`
+        : '';
+
+      const isCaucion = primary && (primary.kind === 'caucion' || primary.kind === 'caucion-usd');
+      const feeNote =
+        primary && primary.needsAlyc
+          ? isCaucion && caucionFeeAnnual != null
+            ? `Usa un supuesto editable de comisión de caución (${(caucionFeeAnnual * 100).toLocaleString('es-AR', { maximumFractionDigits: 2 })}% anual prorrateado por días; descontada: ${fmtMoney(primary.feeTotal, currency)}) que puede cambiar qué opción gana.`
+            : `Usa un supuesto editable de comisión ALyC (${(alycFee * 100).toLocaleString('es-AR', { maximumFractionDigits: 2 })}% por operación; descontada: ${fmtMoney(primary.feeTotal, currency)}) que puede cambiar qué opción gana. Podés ajustarlo abajo en el comparador.`
+          : 'Sin comisión de ALyC.';
+
+      resultHtml = `
+        ${warningsHtml}
+        <div class="mt-4 card-em p-4 sm:p-5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <span class="inline-block text-[11px] font-bold badge-em rounded-full px-2.5 py-0.5 mb-1.5">La opción que más proyecta hoy</span>
+              <h3 class="text-lg sm:text-xl font-extrabold text-ink leading-snug">Qué hacer con tus ${fmtMoney(totalAmount, currency)}</h3>
+              <p class="text-xs text-ink-2 mt-0.5">Plazo: ${rec.horizonDays} días (hasta ${fmtShortDate(rec.targetDate)}) · Total asignado: <b class="num">${fmtMoney(rec.liquidAmount + rec.investAmount, currency)}</b></p>
+            </div>
+            ${
+              primary
+                ? `<div class="text-left sm:text-right">
+                    <div class="text-xs text-mute">Ganancia neta proyectada (${rec.horizonDays}d)</div>
+                    <div class="text-2xl sm:text-3xl font-extrabold num text-em">+${fmtMoney(rec.totals.gainNet, currency)}</div>
+                    <div class="text-xs text-ink-2 num">+${fmtMoney(rec.totals.gainPerDay, currency, 2)}/día · +${fmtMoney(rec.totals.gainPerMonth, currency)}/mes</div>
+                  </div>`
+                : ''
+            }
           </div>
+
+          ${allocationHtml}
+          ${infHtml}
+
           ${
             primary
-              ? `<div class="text-left sm:text-right">
-                  <div class="text-xs text-mute">Ganancia neta proyectada (${rec.horizonDays}d)</div>
-                  <div class="text-2xl sm:text-3xl font-extrabold num text-em">+${fmtMoney(rec.totals.gainNet, currency)}</div>
-                  <div class="text-xs text-ink-2 num">+${fmtMoney(rec.totals.gainPerDay, currency, 2)}/día · +${fmtMoney(rec.totals.gainPerMonth, currency)}/mes</div>
+              ? `<div class="mt-4 pt-3 border-t border-line grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-ink-2 leading-relaxed">
+                  <div><b class="text-ink">Por qué:</b> ${esc(primary.why)} ${esc(feeNote)}</div>
+                  <div><b class="text-ink">Qué puede salir mal:</b> ${esc(primary.risks)}</div>
+                </div>
+                <div class="mt-3 pt-3 border-t border-line">
+                  <p class="text-sm font-bold text-ink mb-2">Cómo hacerlo · ¿Tenés cuenta en ${esc(primary.shortProvider)}?</p>
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" data-wiz-has="yes" class="choice-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-bold ${isHave ? 'is-active' : ''}">Sí, tengo → ver pasos</button>
+                    <button type="button" data-wiz-has="no" class="choice-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-bold ${isDontHave ? 'is-active' : ''}">No tengo</button>
+                  </div>
+                  ${stepsHtml}
+                  ${isDontHave ? `<p class="text-xs text-ink-2 mt-2">Revisá las otras opciones de arriba o podés abrir cuenta gratis en billeteras o ALyCs reguladas por CNV.</p>` : ''}
                 </div>`
               : ''
           }
+
+          ${whyNotHtml}
+          ${sourcesHtml}
+          <p class="text-[11px] text-mute mt-3">${esc(rec.disclaimer)}</p>
         </div>
-
-        ${allocationHtml}
-        ${infHtml}
-
-        ${
-          primary
-            ? `<div class="mt-4 pt-3 border-t border-line grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-ink-2 leading-relaxed">
-                <div><b class="text-ink">Por qué:</b> ${esc(primary.why)} ${primary.feeTotal > 0 ? `Ya descuenta comisión est. de ${fmtMoney(primary.feeTotal, currency)}.` : 'Sin comisión.'}</div>
-                <div><b class="text-ink">Qué puede salir mal:</b> ${esc(primary.risks)}</div>
-              </div>
-              <div class="mt-3 pt-3 border-t border-line">
-                <p class="text-sm font-bold text-ink mb-2">Cómo hacerlo · ¿Tenés cuenta en ${esc(primary.shortProvider)}?</p>
-                <div class="flex flex-wrap gap-2">
-                  <button type="button" data-wiz-has="yes" class="choice-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-bold ${isHave ? 'is-active' : ''}">Sí, tengo → ver pasos</button>
-                  <button type="button" data-wiz-has="no" class="choice-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-bold ${isDontHave ? 'is-active' : ''}">No tengo</button>
-                </div>
-                ${stepsHtml}
-                ${isDontHave ? `<p class="text-xs text-ink-2 mt-2">Revisá las otras opciones de arriba o podés abrir cuenta gratis en billeteras o ALyCs reguladas por CNV.</p>` : ''}
-              </div>`
-            : ''
-        }
-
-        ${whyNotHtml}
-        ${sourcesHtml}
-        <p class="text-[11px] text-mute mt-3">${esc(rec.disclaimer)}</p>
-      </div>
-      ${riskBoxHtml}`;
+        ${riskBoxHtml}`;
+    }
   }
 
   const horizonChips = INVESTMENT_PARAMS.horizonOptions;
