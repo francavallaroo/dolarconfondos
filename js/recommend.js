@@ -1025,9 +1025,15 @@ export function recommendInvestments({
     if (extraVsMm <= 0) {
       primary = mmOptionForInvest;
     } else if (extraVsMm < investAmount * minExtraRatio) {
+      const skipped = primary;
       notWorthOpeningAccount = true;
+      primary = mmOptionForInvest;
+      const extraText =
+        cur === 'USD'
+          ? `+US$ ${extraVsMm.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+          : `+$${Math.round(extraVsMm).toLocaleString('es-AR')}`;
       warnings.push(
-        `La mejora neta de ${primary.name} sobre Money Market es menor al ${(minExtraRatio * 100).toLocaleString('es-AR')}%: si no tenés cuenta en una ALyC, puede no compensar el trámite.`
+        `La mejora neta de ${skipped.name} sobre Money Market (${extraText}) es menor al ${(minExtraRatio * 100).toLocaleString('es-AR')}%: dejamos Money Market como principal. Si ya tenés cuenta en una ALyC, podés considerar ${skipped.name}.`
       );
     }
   }
@@ -1036,13 +1042,28 @@ export function recommendInvestments({
   if (primary) {
     for (const opt of eligible) {
       if (opt.id === primary.id) continue;
-      const diff = primary.gainNet - opt.gainNet;
-      rejected.unshift({
-        id: opt.id,
-        name: opt.name,
-        gainNet: opt.gainNet,
-        reason: `Rinde menos neta de comisiones (−${Math.round(diff).toLocaleString('es-AR')} ${cur} frente a ${primary.name}).`,
-      });
+      const diff = opt.gainNet - primary.gainNet;
+      if (diff > 0 && opt.needsAlyc && notWorthOpeningAccount && primary.kind === 'mm') {
+        const diffText =
+          cur === 'USD'
+            ? `+US$ ${diff.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : `+$${Math.round(diff).toLocaleString('es-AR')}`;
+        rejected.unshift({
+          id: opt.id,
+          name: opt.name,
+          gainNet: opt.gainNet,
+          isAlternative: true,
+          reason: `Rinde ${diffText} más que Money Market, pero es menos del ${(minExtraRatio * 100).toLocaleString('es-AR')}% del monto: solo conviene si ya tenés cuenta en una ALyC.`,
+        });
+      } else {
+        const loss = primary.gainNet - opt.gainNet;
+        rejected.unshift({
+          id: opt.id,
+          name: opt.name,
+          gainNet: opt.gainNet,
+          reason: `Rinde menos neta de comisiones (−${Math.round(loss).toLocaleString('es-AR')} ${cur} frente a ${primary.name}).`,
+        });
+      }
     }
   }
 

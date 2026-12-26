@@ -3,6 +3,7 @@
    Compatible con Node (node tests/recommend.test.mjs) y navegador.
    ========================================================== */
 
+import { INVESTMENT_PARAMS } from '../js/config.js';
 import { isCerTooShortForAnnualizedTir, recommendInvestments } from '../js/recommend.js';
 
 function assert(cond, msg) {
@@ -334,19 +335,33 @@ export function runTests() {
       },
     },
     {
-      name: '13. Mínimos confirmados: $500 excluye Plazo Fijo (mínimo $1.000) y explica por qué',
+      name: '13. Mínimos confirmados: con mínimo $1.000 excluye PF para $500; con "consultar" no excluye',
       fn: () => {
         const fx = makeFixtureData();
-        const r = recommendInvestments({
+        const pfMinEntry = INVESTMENT_PARAMS.minAmounts.ARS.pf;
+        const prev = pfMinEntry.value;
+        try {
+          pfMinEntry.value = 1000;
+          const r = recommendInvestments({
+            currency: 'ARS', totalAmount: 500, liquidMode: 'none', horizonMode: 'days',
+            horizonDays: 30, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
+          });
+          assert(!r.eligible.some((o) => o.kind === 'pf'), 'PF no debe ser elegible con $500 cuando hay mínimo confirmado de $1.000');
+          assert(r.rejected.some((o) => o.id === 'pf' && /mínimo/i.test(o.reason)), 'Debe explicar el motivo del mínimo');
+        } finally {
+          pfMinEntry.value = prev;
+        }
+        // Con "consultar" (value: null) NO excluye
+        const rConsult = recommendInvestments({
           currency: 'ARS', totalAmount: 500, liquidMode: 'none', horizonMode: 'days',
           horizonDays: 30, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
         });
-        assert(!r.eligible.some((o) => o.kind === 'pf'), 'PF no debe ser elegible con $500');
-        assert(r.rejected.some((o) => o.id === 'pf' && /mínimo/i.test(o.reason)), 'Debe explicar el motivo del mínimo');
+        const pfConsult = rConsult.eligible.find((o) => o.kind === 'pf');
+        assert(pfConsult && pfConsult.minAmount === null && pfConsult.minAmountDisplay === 'consultar', 'Con mínimo en "consultar" no debe excluir PF');
       },
     },
     {
-      name: '14. Umbral del trámite: avisa cuando la mejora sobre Money Market es menor al 0,5%',
+      name: '14. Umbral del trámite: si mejora < 0,5%, recomienda MM y deja la ALyC como alternativa con diferencia',
       fn: () => {
         // MM TNA 22%, LECAP TNA 23% a 30d con comisión 0%: mejora < 0.5%
         const fx = makeFixtureData({
@@ -360,7 +375,9 @@ export function runTests() {
           horizonDays: 30, alycFee: 0, asOfDate: fx.asOfDate, holidays: fx.holidays, data: fx,
         });
         assert(rLow.notWorthOpeningAccount === true, 'Debe marcar notWorthOpeningAccount cuando mejora < 0.5%');
-        assert(rLow.warnings.some((w) => /trámite|ALyC/i.test(w)), 'Debe emitir aviso de trámite');
+        assert(rLow.primary.kind === 'mm', `Debe recomendar Money Market como principal, obtuve ${rLow.primary.kind}`);
+        assert(rLow.rejected.some((o) => o.id === 'lecap' && o.isAlternative === true && /\+\$/.test(o.reason)), 'LECAP debe aparecer como alternativa con la diferencia en plata');
+        assert(rLow.warnings.some((w) => /Money Market|ALyC/i.test(w)), 'Debe emitir aviso de trámite');
       },
     },
     {
@@ -576,7 +593,7 @@ export function runTests() {
       },
     },
     {
-      name: '26. Comisión anual prorrateada en USD: caución USD 30d (1,5% TNA) gana a MM USD (0,5% TNA)',
+      name: '26. Comisión anual prorrateada en USD: caución USD 30d (1,5% TNA) rinde más que MM USD, pero si < 0,5% MM queda principal y caución como alternativa',
       fn: () => {
         const fx = makeFixtureData({
           asOfDate: '2026-12-26',
@@ -595,7 +612,10 @@ export function runTests() {
         assert(c, 'Caución USD debe ser elegible');
         const expectedFee = 1000 * 0.005 * (60 / 365);
         assert(Math.abs(c.feeTotal - expectedFee) < 0.01, `Comisión anual prorrateada esperada ${expectedFee}, obtuve ${c.feeTotal}`);
-        assert(r.primary.kind === 'caucion-usd', `Con 0,5% anual prorrateado debe ganar caución USD, ganó ${r.primary.kind}`);
+        assert(c.gainNet > r.eligible.find((o) => o.kind === 'mm').gainNet, 'Caución USD debe rendir más que MM USD con 0,5% anual prorrateado');
+        assert(r.notWorthOpeningAccount === true, 'Como mejora < 0,5%, debe marcar notWorthOpeningAccount');
+        assert(r.primary.kind === 'mm', `MM USD debe quedar como principal, obtuve ${r.primary.kind}`);
+        assert(r.rejected.some((o) => o.id === 'caucion-usd' && o.isAlternative === true && /\+US\$/.test(o.reason)), 'Caución USD debe figurar como alternativa con diferencia en USD');
       },
     },
   ];
