@@ -120,37 +120,79 @@ function getDollarSteps(item, mode, amount) {
   ];
 }
 
+const DAYS_PER_MONTH = 365 / 12;
+
 /* ==========================================================
-   ARMADOR DE OPCIONES DE INVERSIÓN (reusa datos reales)
-   Filtrado por: ¿la necesitás todos los días? + ¿riesgo bajo o alto?
+   ARMADOR DE OPCIONES DE INVERSIÓN (escalera de 3 peldaños)
+   1: Disponible siempre (T+0, muy bajo riesgo)
+   2: Tasa fija / inmovilizada (90d, riesgo bajo, mismo plazo)
+   3: Variable / riesgo moderado-alto (referencia, no garantizado)
    ========================================================== */
-function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
+function buildInvTiers(state) {
   const { currency, amountArs, amountUsd, inflation, funds, alycFee, alternatives } =
     state.inv;
-  if (!alternatives) return [];
+  if (!alternatives) return { tier1: [], tier2: [], tier3: [], mmRefDays: 30, refDays: 90 };
   const isUsd = currency === 'USD';
   const amount = isUsd ? amountUsd : amountArs;
-  if (!(amount > 0)) return [];
+  if (!(amount > 0)) return { tier1: [], tier2: [], tier3: [], mmRefDays: 30, refDays: 90 };
 
-  // Si la necesita todos los días miramos proyección a 30 días; si puede dejarla quieta, 90 días
-  const refDays = daily ? 30 : 90;
-  const options = [];
+  const mmRefDays = 30;
+  const refDays = 90;
+  const tier1 = [];
+  const tier2 = [];
+  const tier3 = [];
 
   if (!isUsd) {
-    // 1. Money Market (T+0, liquidez diaria) — siempre relevante en riesgo bajo o si necesita liquidez diaria
     const mm = alternatives.bestMmArs;
-    if (mm && mm.tna > 0) {
-      const finalNet = amount * Math.pow(1 + mm.tna / 365, refDays);
-      options.push({
+    const mmTna = mm && mm.tna > 0 ? mm.tna : 0;
+
+    // Peldaño 1: Money Market (T+0)
+    if (mm && mmTna > 0) {
+      const final30 = amount * Math.pow(1 + mmTna / 365, mmRefDays);
+      const final90 = amount * Math.pow(1 + mmTna / 365, refDays);
+      tier1.push({
         id: 'mm',
         name: 'Billetera virtual (Money Market)',
         provider: 'Mercado Pago / Ualá / Personal Pay',
         shortProvider: 'una billetera virtual',
-        rateText: `TNA ${pct2(mm.tna)}`,
+        rateText: `TNA ${pct2(mmTna)}`,
         liq: 'T+0 (en el día)',
         risk: 'Muy bajo',
-        dailyOk: true,
-        riskTier: 'bajo',
+        whyDiff: 'Cobrás menos tasa que inmovilizando, pero podés usar la plata hoy mismo sin penalidad.',
+        needsAlyc: false,
+        feeTotal: 0,
+        finalNet: final30,
+        gainNet: final30 - amount,
+        final90,
+        gain90: final90 - amount,
+        refDays: mmRefDays,
+      });
+    }
+
+    // Peldaño 2: Opciones de tasa fija / riesgo bajo (todas comparadas a 90 días)
+    // 2a. Plazo Fijo bancario
+    const pf = alternatives.bestPf;
+    if (pf && pf.tna > 0) {
+      const fullMonths = Math.floor(refDays / 30);
+      const remDays = refDays % 30;
+      const finalNet =
+        amount *
+        Math.pow(1 + (pf.tna * 30) / 365, fullMonths) *
+        (1 + (pf.tna * remDays) / 365);
+      const noClientNote =
+        pf.tnaNoClientes && Math.abs(pf.tnaNoClientes - pf.tna) > 0.001
+          ? `Si no sos cliente de ${pf.name}, la tasa informada para no clientes es ${pct2(pf.tnaNoClientes)} TNA.`
+          : '';
+      tier2.push({
+        id: 'pf',
+        name: `Plazo Fijo en ${pf.name}`,
+        provider: pf.name,
+        shortProvider: pf.name,
+        rateText: `TNA ${pct2(pf.tna)}`,
+        liq: 'Inmovilizado 30 días',
+        risk: 'Bajo',
+        whyDiff: 'Sin comisiones ni broker, pero no podés retirar la plata antes de los 30 días.',
+        noteExtra: noClientNote,
         needsAlyc: false,
         feeTotal: 0,
         finalNet,
@@ -159,20 +201,19 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
       });
     }
 
-    // 2. Caución bursátil ARS (riesgo muy bajo; nunca es "disponible todos los días" porque inmoviliza hasta vencer)
+    // 2b. Caución bursátil ARS (comisión proporcional al plazo)
     const caucAll = (alternatives.caucionesArs || []).filter((c) => c.plazo <= 60);
     const caucLiquid = caucAll.filter((c) => c.monto >= 5e6);
     const caucPool = caucLiquid.length ? caucLiquid : caucAll.filter((c) => c.monto > 0);
     const cauc = [...caucPool].sort(
       (a, b) => Math.abs(a.plazo - 30) - Math.abs(b.plazo - 30)
     )[0];
-    if (!daily && cauc && cauc.tna > 0) {
-      const rolls = Math.max(1, Math.round(refDays / cauc.plazo));
+    if (cauc && cauc.tna > 0) {
       const grossFactor = Math.pow(1 + (cauc.tna * cauc.plazo) / 365, refDays / cauc.plazo);
-      const feeRatio = alycFee > 0 ? Math.min(alycFee * (refDays <= 35 ? 1 : rolls * 0.5), 0.02) : 0;
+      const feeRatio = alycFee > 0 ? alycFee * (refDays / 30) : 0;
       const feeTotal = amount * feeRatio;
       const finalNet = amount * grossFactor - feeTotal;
-      options.push({
+      tier2.push({
         id: 'caucion',
         name: `Caución bursátil (${cauc.plazo} días)`,
         provider: 'una ALyC (broker)',
@@ -182,8 +223,8 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
         rateText: `TNA ${pct2(cauc.tna)}`,
         liq: `Al vencimiento (${cauc.plazo}d)`,
         risk: 'Muy bajo',
-        dailyOk: false,
-        riskTier: 'bajo',
+        whyDiff: 'Garantizada por BYMA; el dinero queda colocado hasta vencer y paga comisión de ALyC.',
+        noteExtra: feeTotal > 0 ? `Comisión proporcional al plazo (${pct2(alycFee)} cada 30d).` : '',
         needsAlyc: true,
         feeTotal,
         finalNet,
@@ -192,140 +233,154 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
       });
     }
 
-    if (!daily) {
-      // 3. Plazo Fijo bancario (inmovilizado 30d, riesgo bajo)
-      const pf = alternatives.bestPf;
-      if (pf && pf.tna > 0) {
-        const fullMonths = Math.floor(refDays / 30);
-        const remDays = refDays % 30;
-        const finalNet =
-          amount *
-          Math.pow(1 + (pf.tna * 30) / 365, fullMonths) *
-          (1 + (pf.tna * remDays) / 365);
-        options.push({
-          id: 'pf',
-          name: `Plazo Fijo en ${pf.name}`,
-          provider: pf.name,
-          shortProvider: pf.name,
-          rateText: `TNA ${pct2(pf.tna)}`,
-          liq: 'Inmovilizado 30 días',
-          risk: 'Bajo',
-          dailyOk: false,
-          riskTier: 'bajo',
-          needsAlyc: false,
-          feeTotal: 0,
-          finalNet,
-          gainNet: finalNet - amount,
-          refDays,
-        });
-      }
+    // 2c. LECAP / BONCAP (si vence antes de 90d, reinvierte los días restantes en MM para comparar justo)
+    const letra = [...(alternatives.letras || [])].sort(
+      (a, b) => Math.abs(a.days - refDays) - Math.abs(b.days - refDays)
+    )[0];
+    if (letra) {
+      const maturesEarly = letra.days < refDays;
+      const holdsToMaturity = letra.days <= refDays + 7;
+      const feeTotal = amount * alycFee * (holdsToMaturity ? 1 : 2);
+      const baseGross = maturesEarly
+        ? amount * Math.pow(1 + letra.tea, letra.days / 365)
+        : amount * Math.pow(1 + letra.tea, refDays / 365);
+      const remDays = maturesEarly ? refDays - letra.days : 0;
+      const finalGross =
+        remDays > 0 && mmTna > 0
+          ? baseGross * Math.pow(1 + mmTna / 365, remDays)
+          : baseGross;
+      const finalNet = finalGross - feeTotal;
+      tier2.push({
+        id: 'lecap',
+        name: `LECAP ${letra.ticker}`,
+        provider: 'una ALyC (broker)',
+        shortProvider: 'una ALyC (Balanz, IOL, Cocos, etc.)',
+        ticker: letra.ticker,
+        maturity: letra.maturity,
+        holdsToMaturity,
+        maturesEarly,
+        rateText: `TNA ${pct2(letra.tna)} · TEA ${pct2(letra.tea)}`,
+        liq: holdsToMaturity
+          ? `Tasa fija al ${fmtShortDate(letra.maturity)} (${letra.days}d)`
+          : 'T+1 (si vendés antes varía)',
+        risk: holdsToMaturity ? 'Bajo (a vencimiento)' : 'Medio',
+        whyDiff: holdsToMaturity
+          ? 'Tasa fija si esperás al vencimiento; a diferencia del Plazo Fijo, podés venderla antes (a precio de mercado).'
+          : 'Vence después de 90 días: si vendés antes, su precio puede subir o bajar.',
+        noteExtra: maturesEarly
+          ? `Para comparar justo a 90d, los ${remDays}d posteriores al vencimiento (${letra.days}d) se proyectan en Money Market (${pct2(mmTna)} TNA).`
+          : '',
+        needsAlyc: true,
+        feeTotal,
+        finalNet,
+        gainNet: finalNet - amount,
+        refDays,
+      });
+    }
 
-      // 4. LECAP / BONCAP (calcula solo hasta vencimiento si vence antes de refDays)
-      const letra = [...(alternatives.letras || [])].sort(
-        (a, b) => Math.abs(a.days - refDays) - Math.abs(b.days - refDays)
-      )[0];
-      if (letra) {
-        const maturesEarly = letra.days < refDays;
-        const calcDays = maturesEarly ? letra.days : refDays;
-        const holdsToMaturity = letra.days <= refDays + 7;
-        const feeTotal = amount * alycFee * (holdsToMaturity ? 1 : 2);
-        const finalNet = amount * Math.pow(1 + letra.tea, calcDays / 365) - feeTotal;
-        options.push({
-          id: 'lecap',
-          name: `LECAP ${letra.ticker}`,
-          provider: 'una ALyC (broker)',
-          shortProvider: 'una ALyC (Balanz, IOL, Cocos, etc.)',
-          ticker: letra.ticker,
-          maturity: letra.maturity,
-          holdsToMaturity,
-          maturesEarly,
-          rateText: `TNA ${pct2(letra.tna)} · TEA ${pct2(letra.tea)}`,
-          liq: holdsToMaturity
-            ? `Tasa fija al ${fmtShortDate(letra.maturity)} (${letra.days}d)`
-            : 'T+1 (si vendés antes varía)',
-          risk: holdsToMaturity ? 'Bajo (a vencimiento)' : 'Medio',
-          dailyOk: false,
-          riskTier: 'ambos',
-          needsAlyc: true,
-          feeTotal,
-          finalNet,
-          gainNet: finalNet - amount,
-          refDays: calcDays,
-          noteExtra: maturesEarly
-            ? `Calculado solo hasta su vencimiento (${letra.days}d); después deberías reinvertir.`
-            : '',
-        });
-      }
+    // Peldaño 3: Riesgo moderado / alto (variable, NO garantizado)
+    const cerPool = (alternatives.bonosCer || []).filter((b) => b.volume >= 500000);
+    const cer = [...(cerPool.length ? cerPool : alternatives.bonosCer || [])].sort(
+      (a, b) => Math.abs(a.days - refDays) - Math.abs(b.days - refDays)
+    )[0];
+    if (cer) {
+      const monthlyInf = inflation ? inflation.monthlyRate : 0.015;
+      const annualInf = Math.pow(1 + monthlyInf, 12) - 1;
+      const estAnnual = (1 + annualInf) * (1 + cer.tirReal) - 1;
+      const feeTotal = amount * alycFee * (cer.days <= refDays + 7 ? 1 : 2);
+      const finalNet = amount * Math.pow(1 + estAnnual, refDays / 365) - feeTotal;
+      tier3.push({
+        id: 'cer',
+        name: `Bono CER ${cer.ticker}`,
+        provider: 'una ALyC (broker)',
+        shortProvider: 'una ALyC (Balanz, IOL, Cocos, etc.)',
+        ticker: cer.ticker,
+        maturity: cer.maturity,
+        rateText: `Inflación + ${pct2(cer.tirReal)} TIR real`,
+        liq: 'T+1 (precio varía)',
+        risk: 'Moderado',
+        isVariable: true,
+        whyDiff: 'Protege si la inflación sube, pero no es tasa fija: si necesitás venderlo antes, su precio puede caer.',
+        noteExtra: `Escenario orientativo suponiendo inflación constante de ${pct(monthlyInf)}/mes. Si la inflación baja más rápido de lo esperado, puede rendir menos que una LECAP.`,
+        needsAlyc: true,
+        feeTotal,
+        finalNet,
+        gainNet: finalNet - amount,
+        refDays,
+      });
+    }
 
-      // 5. Bono CER (riesgo moderado: ajusta por inflación pero su precio varía día a día)
-      if (riskPref === 'alto') {
-        const cerPool = (alternatives.bonosCer || []).filter((b) => b.volume >= 500000);
-        const cer = [...(cerPool.length ? cerPool : alternatives.bonosCer || [])].sort(
-          (a, b) => Math.abs(a.days - refDays) - Math.abs(b.days - refDays)
-        )[0];
-        if (cer) {
-          const monthlyInf = inflation ? inflation.monthlyRate : 0.015;
-          const annualInf = Math.pow(1 + monthlyInf, 12) - 1;
-          const estAnnual = (1 + annualInf) * (1 + cer.tirReal) - 1;
-          const feeTotal = amount * alycFee * (cer.days <= refDays + 7 ? 1 : 2);
-          const finalNet = amount * Math.pow(1 + estAnnual, refDays / 365) - feeTotal;
-          options.push({
-            id: 'cer',
-            name: `Bono CER ${cer.ticker}`,
-            provider: 'una ALyC (broker)',
-            shortProvider: 'una ALyC (Balanz, IOL, Cocos, etc.)',
-            ticker: cer.ticker,
-            maturity: cer.maturity,
-            rateText: `Inflación + ${pct2(cer.tirReal)} TIR real`,
-            liq: 'T+1 (precio varía)',
-            risk: 'Moderado',
-            dailyOk: false,
-            riskTier: 'alto',
-            needsAlyc: true,
-            feeTotal,
-            finalNet,
-            gainNet: finalNet - amount,
-            refDays,
-          });
-        }
-
-        // 6. Mejor FCI moderado/alto en ARS si ya está cargado
-        const highFci = (funds || [])
-          .filter((f) => f.currency === 'ARS' && f.category !== 'mercadoDinero' && f.estAnnual > 0)
-          .sort((a, b) => b.estAnnual - a.estAnnual)[0];
-        if (highFci) {
-          const finalNet = amount * Math.pow(1 + highFci.estAnnual, refDays / 365);
-          options.push({
-            id: 'fci-ars',
-            name: `${highFci.base}`,
-            provider: highFci.manager,
-            shortProvider: highFci.manager,
-            rateText: `Rindió ${pct(highFci.estAnnual)} en 12m`,
-            liq: highFci.rescue,
-            risk: highFci.category === 'rentaFija' ? 'Moderado' : 'Alto',
-            dailyOk: false,
-            riskTier: 'alto',
-            needsAlyc: false,
-            feeTotal: 0,
-            finalNet,
-            gainNet: finalNet - amount,
-            refDays,
-          });
-        }
-      }
+    const highFci = (funds || [])
+      .filter((f) => f.currency === 'ARS' && f.category !== 'mercadoDinero' && f.estAnnual > 0)
+      .sort((a, b) => b.estAnnual - a.estAnnual)[0];
+    if (highFci) {
+      tier3.push({
+        id: 'fci-ars',
+        name: `${highFci.base}`,
+        provider: highFci.manager,
+        shortProvider: highFci.manager,
+        rateText: `Últimos 12m: ${pct(highFci.estAnnual)} (no garantizado)`,
+        liq: highFci.rescue,
+        risk: highFci.category === 'rentaFija' ? 'Moderado' : 'Alto',
+        isVariable: true,
+        isPastOnly: true,
+        pastAnnual: highFci.estAnnual,
+        whyDiff: 'Invierte en bonos/acciones que pueden subir fuerte o bajar bastante en el corto plazo.',
+        noteExtra: 'No proyectamos una ganancia fija a 90 días porque el rendimiento pasado de un fondo variable no predice el próximo trimestre.',
+        needsAlyc: false,
+        feeTotal: 0,
+        finalNet: amount,
+        gainNet: 0,
+        refDays,
+      });
     }
   } else {
-    // USD
+    // USD: Peldaño 1 (Money Market USD directo desde alternatives, con fallback a funds)
+    const mmUsdDirect = alternatives.bestMmUsd;
+    const mmUsdFallback = (funds || []).find(
+      (f) => f.currency === 'USD' && f.category === 'mercadoDinero' && f.estAnnual > 0
+    );
+    const mmUsd = mmUsdDirect || mmUsdFallback;
+    if (mmUsd) {
+      const rate = mmUsdDirect ? mmUsdDirect.tna : mmUsd.estAnnual;
+      const manager = mmUsdDirect ? mmUsdDirect.brand || 'FCI USD' : mmUsd.manager;
+      const final30 = amount * Math.pow(1 + rate / 365, mmRefDays);
+      const final90 = amount * Math.pow(1 + rate / 365, refDays);
+      tier1.push({
+        id: 'fci-usd',
+        name: `${mmUsd.base}`,
+        provider: manager,
+        shortProvider: manager,
+        rateText: `TNA ${pct2(rate)}`,
+        liq: mmUsdDirect ? 'T+0 / T+1' : mmUsd.rescue,
+        risk: 'Muy bajo',
+        whyDiff: 'Rendimiento en dólares de liquidez diaria, sin comisiones de ALyC.',
+        needsAlyc: false,
+        feeTotal: 0,
+        finalNet: final30,
+        gainNet: final30 - amount,
+        final90,
+        gain90: final90 - amount,
+        refDays: mmRefDays,
+      });
+    }
+
+    // Peldaño 2: Caución en USD (comisión proporcional al plazo)
     const caucUsdAll = (alternatives.caucionesUsd || []).filter((c) => c.plazo <= 60);
     const caucUsdLiquid = caucUsdAll.filter((c) => c.monto >= 50000);
     const caucUsdPool = caucUsdLiquid.length ? caucUsdLiquid : caucUsdAll.filter((c) => c.monto > 0);
     const caucUsd = [...caucUsdPool].sort(
       (a, b) => Math.abs(a.plazo - 30) - Math.abs(b.plazo - 30)
     )[0];
-    if (!daily && caucUsd && caucUsd.tna > 0) {
-      const feeTotal = amount * (alycFee > 0 ? Math.min(alycFee, 0.01) : 0);
-      const finalNet = amount * Math.pow(1 + caucUsd.tna / 365, refDays) - feeTotal;
-      options.push({
+    if (caucUsd && caucUsd.tna > 0) {
+      const grossFactor = Math.pow(
+        1 + (caucUsd.tna * caucUsd.plazo) / 365,
+        refDays / caucUsd.plazo
+      );
+      const feeRatio = alycFee > 0 ? alycFee * (refDays / 30) : 0;
+      const feeTotal = amount * feeRatio;
+      const finalNet = amount * grossFactor - feeTotal;
+      tier2.push({
         id: 'caucion-usd',
         name: `Caución en USD (${caucUsd.plazo} días)`,
         provider: 'una ALyC (broker)',
@@ -335,8 +390,8 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
         rateText: `TNA ${pct2(caucUsd.tna)}`,
         liq: `Al vencimiento (${caucUsd.plazo}d)`,
         risk: 'Muy bajo',
-        dailyOk: false,
-        riskTier: 'bajo',
+        whyDiff: 'Tasa fija en dólares garantizada por BYMA. Ojo: con comisiones altas, la tasa en USD suele no alcanzar a cubrirlas.',
+        noteExtra: feeTotal > 0 ? `Comisión proporcional al plazo (${pct2(alycFee)} cada 30d).` : '',
         needsAlyc: true,
         feeTotal,
         finalNet,
@@ -345,46 +400,39 @@ function buildInvOptions(state, { daily = false, riskPref = 'bajo' } = {}) {
       });
     }
 
-    const mmUsd = (funds || []).find((f) => f.currency === 'USD' && f.estAnnual > 0);
-    if (mmUsd) {
-      const finalNet =
-        mmUsd.category === 'mercadoDinero'
-          ? amount * Math.pow(1 + mmUsd.estAnnual / 365, refDays)
-          : amount * Math.pow(1 + mmUsd.estAnnual, refDays / 365);
-      options.push({
-        id: 'fci-usd',
-        name: `${mmUsd.base}`,
-        provider: mmUsd.manager,
-        shortProvider: mmUsd.manager,
-        rateText:
-          mmUsd.category === 'mercadoDinero'
-            ? `TNA ${pct2(mmUsd.estAnnual)}`
-            : `${pct2(mmUsd.estAnnual)} últimos 12m`,
-        liq: mmUsd.rescue,
-        risk: mmUsd.category === 'mercadoDinero' ? 'Muy bajo' : 'Moderado',
-        dailyOk: mmUsd.category === 'mercadoDinero',
-        riskTier: mmUsd.category === 'mercadoDinero' ? 'bajo' : 'alto',
+    // Peldaño 3: FCI USD renta fija / mixta (referencia histórica)
+    const rfUsd = (funds || [])
+      .filter((f) => f.currency === 'USD' && f.category !== 'mercadoDinero' && f.estAnnual != null)
+      .sort((a, b) => b.estAnnual - a.estAnnual)[0];
+    if (rfUsd) {
+      tier3.push({
+        id: 'fci-usd-rf',
+        name: `${rfUsd.base}`,
+        provider: rfUsd.manager,
+        shortProvider: rfUsd.manager,
+        rateText: `Últimos 12m: ${pct2(rfUsd.estAnnual)} (no garantizado)`,
+        liq: rfUsd.rescue,
+        risk: 'Moderado',
+        isVariable: true,
+        isPastOnly: true,
+        pastAnnual: rfUsd.estAnnual,
+        whyDiff: 'Invierte en bonos en dólares: puede rendir más que un Money Market, pero también puede tener meses negativos.',
+        noteExtra: 'No proyectamos ganancia fija porque su precio varía día a día.',
         needsAlyc: false,
         feeTotal: 0,
-        finalNet,
-        gainNet: finalNet - amount,
+        finalNet: amount,
+        gainNet: 0,
         refDays,
       });
     }
   }
 
-  // Filtrar según las 2 respuestas del cliente
-  const filtered = daily
-    ? options.filter((o) => o.dailyOk)
-    : riskPref === 'bajo'
-    ? options.filter((o) => o.riskTier !== 'alto')
-    : options;
-
-  return (filtered.length ? filtered : options).sort((a, b) => b.gainNet - a.gainNet);
+  tier2.sort((a, b) => b.gainNet - a.gainNet);
+  return { tier1, tier2, tier3, mmRefDays, refDays };
 }
 
 /* ==========================================================
-   RENDER WIZARD: INVERSIONES (flujo simple de 2 preguntas)
+   RENDER WIZARD: INVERSIONES (escalera breve y clara)
    ========================================================== */
 export function renderInvWizard(
   state,
@@ -393,7 +441,7 @@ export function renderInvWizard(
   const el = $('inv-wizard');
   if (!el) return;
 
-  const { currency, amountArs, amountUsd } = state.inv;
+  const { currency, amountArs, amountUsd, inflation } = state.inv;
   const isUsd = currency === 'USD';
   const amount = isUsd ? amountUsd : amountArs;
 
@@ -406,49 +454,115 @@ export function renderInvWizard(
 
   const daily = wiz.daily;
   const riskPref = wiz.riskPref;
-  const readyForResult = daily === true || (daily === false && riskPref != null);
-  const options = readyForResult
-    ? buildInvOptions(state, { daily: Boolean(daily), riskPref: riskPref || 'bajo' })
-    : [];
-  const refDays = daily ? 30 : 90;
+  // Nivel actual de la escalera: 0 = solo pregunta inicial, 1 = liquidez diaria, 2 = tasa fija 90d, 3 = variable/riesgo
+  const activeTier = daily === true ? 1 : daily === false ? (riskPref === 'alto' ? 3 : 2) : 0;
+
+  const { tier1, tier2, tier3, mmRefDays, refDays } = buildInvTiers(state);
+  const mmOption = tier1[0] || null;
+  const currentList = activeTier === 1 ? tier1 : activeTier === 2 ? tier2 : activeTier === 3 ? tier3 : [];
 
   const activeOption =
-    options.find((o) => o.id === wiz.pickedId) || options[0] || null;
-  const alternatives = activeOption
-    ? options.filter((o) => o.id !== activeOption.id).slice(0, 3)
+    currentList.find((o) => o.id === wiz.pickedId) || currentList[0] || null;
+  const otherOptions = activeOption
+    ? currentList.filter((o) => o.id !== activeOption.id)
     : [];
 
-  let riskStepHtml = '';
-  if (daily === false) {
-    riskStepHtml = `
-      <div class="mt-4 pt-4 border-t border-line">
-        <p class="text-sm font-bold text-ink mb-2">¿Qué nivel de riesgo preferís?</p>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <button type="button" data-wiz-risk="bajo" class="choice-btn rounded-xl p-3.5 text-left ${
-            riskPref === 'bajo' ? 'is-active' : ''
-          }">
-            <b class="block text-sm">Riesgo bajo</b>
-            <span class="text-xs opacity-85">Prefiero tranquilidad y tasa predecible (Plazo Fijo, Caución, LECAP)</span>
-          </button>
-          <button type="button" data-wiz-risk="alto" class="choice-btn rounded-xl p-3.5 text-left ${
-            riskPref === 'alto' ? 'is-active' : ''
-          }">
-            <b class="block text-sm">Riesgo medio / alto</b>
-            <span class="text-xs opacity-85">Acepto subas y bajas para buscar ganar más (Bonos CER, FCIs)</span>
-          </button>
-        </div>
-      </div>`;
-  }
-
   let resultHtml = '';
-  if (readyForResult) {
+  if (activeTier > 0) {
     if (!state.inv.alternatives) {
       resultHtml = `<div class="sk h-28 mt-5"></div>`;
-    } else if (!activeOption || !(amount > 0)) {
+    } else if (!(amount > 0)) {
       resultHtml = `<p class="text-sm text-mute mt-4">Ingresá un monto mayor a 0 para ver tu recomendación.</p>`;
+    } else if (!activeOption) {
+      resultHtml = `<div class="mt-4 p-4 rounded-xl bg-[var(--bg-subtle)] border border-line text-sm text-ink-2">
+        No encontramos opciones cargadas para este escalón en ${isUsd ? 'dólares' : 'pesos'} ahora mismo.
+        ${activeTier === 3 ? 'Probá desplegando el explorador de FCIs de abajo para cargar más fondos.' : 'Podés volver al escalón anterior.'}
+      </div>`;
     } else {
+      const optDays = activeOption.refDays || (activeTier === 1 ? mmRefDays : refDays);
       const isHave = wiz.hasAccount === 'yes';
       const isDontHave = wiz.hasAccount === 'no';
+
+      // Diferencia real vs Money Market (en escalón 2)
+      let deltaHtml = '';
+      if (activeTier === 2 && mmOption && mmOption.gain90 != null && !activeOption.isPastOnly) {
+        const diff = activeOption.gainNet - mmOption.gain90;
+        const smallDiff = activeOption.needsAlyc && diff < amount * 0.005;
+        if (diff > 0) {
+          deltaHtml = `<p class="text-xs sm:text-sm text-ink mt-2">
+            Vs. dejarla en la billetera virtual (T+0): ganás <b class="text-em num">+${fmtMoney(diff, currency)} más</b> en ${optDays} días.
+            ${
+              smallDiff
+                ? `<span class="text-amber-700 dark:text-amber-400 font-semibold"> Ojo: es menos del 0,5% extra; si no tenés ALyC, puede no valer la pena el trámite.</span>`
+                : ''
+            }
+          </p>`;
+        } else {
+          deltaHtml = `<p class="text-xs sm:text-sm text-amber-700 dark:text-amber-400 font-semibold mt-2">
+            Con la comisión estimada, hoy no supera a la billetera virtual (${fmtMoney(diff, currency)} vs. T+0). Quedarte en liquidez diaria puede convenir más.
+          </p>`;
+        }
+      }
+
+      // Inflación + breakeven cambiario en pesos
+      const monthlyInf = isUsd
+        ? Math.pow(1 + 0.028, 1 / 12) - 1
+        : inflation
+        ? inflation.monthlyRate
+        : 0;
+      let infLineHtml = '';
+      if (!activeOption.isPastOnly) {
+        const realValue =
+          monthlyInf > 0
+            ? activeOption.finalNet / Math.pow(1 + monthlyInf, optDays / DAYS_PER_MONTH)
+            : null;
+        const beatsInf = realValue != null && realValue >= amount;
+        const monthlyEquiv =
+          amount > 0 && activeOption.finalNet > 0
+            ? Math.pow(activeOption.finalNet / amount, DAYS_PER_MONTH / optDays) - 1
+            : 0;
+        if (realValue != null) {
+          infLineHtml = `<div class="mt-3 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium ${
+            beatsInf
+              ? 'bg-[var(--bg-elevated)] border border-line text-ink'
+              : 'alert-amber'
+          }">
+            En plata de hoy equivale a <b class="num">${fmtMoney(realValue, currency)}</b>:
+            <b>${beatsInf ? 'le ganás a la inflación' : 'no le gana a la inflación (perdés poder de compra, pero menos que dejarla quieta)'}</b>.
+            ${
+              !isUsd
+                ? `<span class="opacity-80"> Equivale a ~<b>${pct2(monthlyEquiv)} mensual</b>: en pesos te conviene si la inflación y el dólar suben menos que eso.</span>`
+                : `<span class="opacity-75"> (inflación EE.UU. est. ~2,8% anual).</span>`
+            }
+          </div>`;
+        }
+      }
+
+      // Comparación rápida con las otras opciones del mismo escalón
+      const compareStripHtml = otherOptions.length
+        ? `<div class="mt-4 pt-3 border-t border-line">
+            <p class="text-xs font-bold uppercase tracking-wide text-mute mb-2">Otras opciones de este mismo escalón</p>
+            <div class="space-y-2">
+              ${otherOptions
+                .map(
+                  (alt) => `<div class="p-3 rounded-xl bg-[var(--bg-elevated)] border border-line flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="font-bold text-sm text-ink">${esc(alt.name)}</div>
+                      <div class="text-xs text-mute num">${esc(alt.rateText)} · ${esc(alt.liq)} · Riesgo ${esc(alt.risk)}</div>
+                      <div class="text-xs text-ink-2 mt-0.5">${esc(alt.whyDiff)}</div>
+                    </div>
+                    <div class="flex items-center gap-3 shrink-0">
+                      <span class="font-extrabold text-sm num text-em">${
+                        alt.isPastOnly ? `${pct(alt.pastAnnual)} 12m` : `+${fmtMoney(alt.gainNet, currency)}`
+                      }</span>
+                      <button type="button" data-wiz-pick="${esc(alt.id)}" class="btn-ghost px-3 py-1.5 rounded-lg text-xs font-bold">Elegir</button>
+                    </div>
+                  </div>`
+                )
+                .join('')}
+            </div>
+          </div>`
+        : '';
 
       const stepsHtml = isHave
         ? `<div class="mt-4 p-4 rounded-xl bg-[var(--bg-elevated)] border border-line">
@@ -460,84 +574,90 @@ export function renderInvWizard(
         : '';
 
       const altsHtml = isDontHave
-        ? `<div class="mt-4">
-            <p class="text-sm font-bold text-ink mb-2">No pasa nada. Otras opciones para vos hoy:</p>
-            <div class="space-y-2">
-              ${alternatives
-                .map(
-                  (alt) => `<div class="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-line flex flex-wrap items-center justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="font-bold text-sm text-ink">${esc(alt.name)}</div>
-                      <div class="text-xs text-mute num">${esc(alt.rateText)} · ${esc(alt.liq)} · Riesgo ${esc(alt.risk)}</div>
-                    </div>
-                    <div class="flex items-center gap-3 shrink-0">
-                      <span class="font-extrabold text-sm num text-em">+${fmtMoney(alt.gainNet, currency)}</span>
-                      <button type="button" data-wiz-pick="${esc(alt.id)}" class="btn-ghost px-3 py-1.5 rounded-lg text-xs font-bold">Tengo esta</button>
-                    </div>
-                  </div>`
-                )
-                .join('')}
-            </div>
-          </div>`
+        ? otherOptions.length
+          ? `<p class="mt-3 text-xs text-ink-2">No pasa nada: arriba podés tocar <b>"Elegir"</b> en cualquiera de las otras opciones que sí tengas.</p>`
+          : `<p class="mt-3 text-xs text-ink-2">Podés abrir cuenta gratis en las principales billeteras o ALyCs reguladas por CNV, o probar el siguiente escalón.</p>`
         : '';
 
-      const optDays = activeOption.refDays || refDays;
-      const monthlyInf = isUsd
-        ? Math.pow(1 + 0.028, 1 / 12) - 1
-        : state.inv.inflation
-        ? state.inv.inflation.monthlyRate
-        : 0;
-      const realValue =
-        monthlyInf > 0
-          ? activeOption.finalNet / Math.pow(1 + monthlyInf, optDays / 30)
-          : null;
-      const beatsInf = realValue != null && realValue >= amount;
-      const infLineHtml =
-        realValue != null
-          ? `<div class="mt-3 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium ${
-              beatsInf
-                ? 'bg-[var(--bg-elevated)] border border-line text-ink'
-                : 'alert-amber'
-            }">
-              En plata de hoy equivale a <b class="num">${fmtMoney(realValue, currency)}</b>:
-              <b>${beatsInf ? 'le ganás a la inflación' : 'no le gana a la inflación (perdés poder de compra, pero menos que dejarla quieta)'}</b>
-              <span class="opacity-75">(${isUsd ? 'inflación EE.UU. est. ~2,8% anual' : `proyectando ${pct(monthlyInf)} mensual`}).</span>
-            </div>`
-          : '';
+      // Botón natural para subir o bajar de escalón
+      let ladderNavHtml = '';
+      if (activeTier === 1) {
+        ladderNavHtml = `
+          <div class="mt-4 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-line flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs sm:text-sm text-ink">
+              <b>¿Podés dejarla quieta 30 a 90 días?</b> Hay opciones de tasa fija que suelen rendir más.
+            </div>
+            <button type="button" data-wiz-step="2" class="btn-primary px-4 py-2 rounded-xl text-xs sm:text-sm font-bold shrink-0">Ver opciones con más tasa →</button>
+          </div>`;
+      } else if (activeTier === 2) {
+        ladderNavHtml = `
+          <div class="mt-4 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-line flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs sm:text-sm text-ink">
+              <b>¿Querés buscar más rendimiento aceptando riesgo?</b> (No es tasa fija: puede subir o bajar).
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" data-wiz-step="1" class="btn-ghost px-3 py-2 rounded-xl text-xs font-bold">← Disponible ya</button>
+              <button type="button" data-wiz-step="3" class="btn-primary px-4 py-2 rounded-xl text-xs sm:text-sm font-bold">Ver con más riesgo →</button>
+            </div>
+          </div>`;
+      } else if (activeTier === 3) {
+        ladderNavHtml = `
+          <div class="mt-4 flex flex-wrap items-center gap-2">
+            <button type="button" data-wiz-step="1" class="btn-ghost px-3.5 py-2 rounded-xl text-xs font-bold">← Volver a disponible ya (T+0)</button>
+            <button type="button" data-wiz-step="2" class="btn-ghost px-3.5 py-2 rounded-xl text-xs font-bold">← Volver a tasa fija (riesgo bajo)</button>
+          </div>`;
+      }
+
+      const tierBadgeLabel =
+        activeTier === 1
+          ? 'Paso 1 · Disponible siempre (T+0)'
+          : activeTier === 2
+          ? `Paso 2 · Tasa fija (${optDays} días)`
+          : 'Paso 3 · Más riesgo (no garantizado)';
+
+      const rightStatHtml = activeOption.isPastOnly
+        ? `<div class="text-left sm:text-right">
+            <div class="text-xs text-mute">Referencia últimos 12 meses</div>
+            <div class="text-2xl sm:text-3xl font-extrabold num text-em">${pct(activeOption.pastAnnual)}</div>
+            <div class="text-xs text-ink-2">No garantizado en 90d</div>
+          </div>`
+        : `<div class="text-left sm:text-right">
+            <div class="text-xs text-mute">Ganancia estimada en ${optDays} días</div>
+            <div class="text-2xl sm:text-3xl font-extrabold num text-em">+${fmtMoney(activeOption.gainNet, currency)}</div>
+            <div class="text-xs text-ink-2 num">Total: <b>${fmtMoney(activeOption.finalNet, currency)}</b>${
+              activeOption.feeTotal > 0 ? ` (comisión −${fmtMoney(activeOption.feeTotal, currency)})` : ''
+            }</div>
+          </div>`;
 
       resultHtml = `
         <div class="mt-5 card-em p-4 sm:p-5">
           <div class="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <span class="inline-block text-[11px] font-bold badge-em rounded-full px-2.5 py-0.5 mb-1.5">Te conviene hoy · ${
-                daily ? 'disponible todos los días' : `riesgo ${riskPref === 'alto' ? 'moderado/alto' : 'bajo'}`
-              }</span>
+            <div class="min-w-0">
+              <span class="inline-block text-[11px] font-bold badge-em rounded-full px-2.5 py-0.5 mb-1.5">${tierBadgeLabel}</span>
               <h3 class="text-lg sm:text-xl font-extrabold text-ink leading-snug">${esc(activeOption.name)}</h3>
               <p class="text-xs text-ink-2 mt-1 num">${esc(activeOption.rateText)} · Liquidez: ${esc(activeOption.liq)} · Riesgo: ${esc(activeOption.risk)}</p>
+              <p class="text-xs sm:text-sm text-ink mt-1.5"><b>Qué implica:</b> ${esc(activeOption.whyDiff)}</p>
               ${activeOption.noteExtra ? `<p class="text-xs text-ink-2 mt-1">${esc(activeOption.noteExtra)}</p>` : ''}
             </div>
-            <div class="text-left sm:text-right">
-              <div class="text-xs text-mute">Ganancia estimada en ${optDays} días</div>
-              <div class="text-2xl sm:text-3xl font-extrabold num text-em">+${fmtMoney(activeOption.gainNet, currency)}</div>
-              <div class="text-xs text-ink-2 num">Total: <b>${fmtMoney(activeOption.finalNet, currency)}</b>${
-                activeOption.feeTotal > 0 ? ` (comisión −${fmtMoney(activeOption.feeTotal, currency)})` : ''
-              }</div>
-            </div>
+            ${rightStatHtml}
           </div>
 
+          ${deltaHtml}
           ${infLineHtml}
 
           <div class="mt-4 pt-4 border-t border-line">
             <p class="text-sm font-bold text-ink mb-2.5">¿Tenés cuenta en ${esc(activeOption.shortProvider)}?</p>
             <div class="flex flex-wrap gap-2">
               <button type="button" data-wiz-has="yes" class="choice-btn px-4 py-2 rounded-xl text-sm font-bold ${isHave ? 'is-active' : ''}">Sí, tengo → decime cómo hago</button>
-              <button type="button" data-wiz-has="no" class="choice-btn px-4 py-2 rounded-xl text-sm font-bold ${isDontHave ? 'is-active' : ''}">No tengo → mostrame otras</button>
+              <button type="button" data-wiz-has="no" class="choice-btn px-4 py-2 rounded-xl text-sm font-bold ${isDontHave ? 'is-active' : ''}">No tengo → ver alternativas</button>
             </div>
           </div>
 
           ${stepsHtml}
           ${altsHtml}
-        </div>`;
+          ${compareStripHtml}
+        </div>
+        ${ladderNavHtml}`;
     }
   }
 
@@ -549,36 +669,38 @@ export function renderInvWizard(
 
     <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
       <div class="md:col-span-5">
-        <div class="flex gap-1.5 mb-2">
-          <button type="button" data-wiz-cur="ARS" class="chip px-3 py-1 rounded-full text-xs font-bold ${!isUsd ? 'is-active' : ''}">🇦🇷 Pesos</button>
-          <button type="button" data-wiz-cur="USD" class="chip px-3 py-1 rounded-full text-xs font-bold ${isUsd ? 'is-active' : ''}">🇺🇸 Dólares</button>
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <label for="wiz-inv-amount" class="text-sm font-bold text-ink">Tengo ahorrado</label>
+          <div class="flex gap-1.5">
+            <button type="button" data-wiz-cur="ARS" class="chip px-3 py-1 rounded-full text-xs font-bold ${!isUsd ? 'is-active' : ''}">🇦🇷 Pesos</button>
+            <button type="button" data-wiz-cur="USD" class="chip px-3 py-1 rounded-full text-xs font-bold ${isUsd ? 'is-active' : ''}">🇺🇸 Dólares</button>
+          </div>
         </div>
         <div class="flex gap-2 items-center">
           <span class="text-xl font-bold text-mute">${isUsd ? 'US$' : '$'}</span>
-          <input id="wiz-inv-amount" inputmode="numeric" autocomplete="off" class="input-field w-full text-2xl font-bold num rounded-xl px-4 py-2.5" value="${amount > 0 ? Math.round(amount).toLocaleString('es-AR') : ''}" placeholder="1.500.000">
+          <input id="wiz-inv-amount" inputmode="numeric" autocomplete="off" class="input-field w-full text-2xl font-bold num rounded-xl px-4 py-2.5" value="${amount > 0 ? Math.round(amount).toLocaleString('es-AR') : ''}" placeholder="2.000.000">
         </div>
       </div>
 
       <div class="md:col-span-7">
-        <p class="text-sm font-bold text-ink mb-2">¿La necesitás disponible todos los días?</p>
+        <p class="text-sm font-bold text-ink mb-2">¿Necesitás tenerla siempre disponible?</p>
         <div class="grid grid-cols-2 gap-2.5">
           <button type="button" data-wiz-daily="true" class="choice-btn rounded-xl py-3 px-3 text-left ${
-            daily === true ? 'is-active' : ''
+            activeTier === 1 ? 'is-active' : ''
           }">
-            <b class="block text-sm">Sí, la uso</b>
-            <span class="text-[11px] opacity-80">Para retirar en el día</span>
+            <b class="block text-sm">Sí, siempre disponible</b>
+            <span class="text-[11px] opacity-80">La saco cuando quiero</span>
           </button>
           <button type="button" data-wiz-daily="false" class="choice-btn rounded-xl py-3 px-3 text-left ${
-            daily === false ? 'is-active' : ''
+            activeTier >= 2 ? 'is-active' : ''
           }">
-            <b class="block text-sm">No, la dejo quieta</b>
+            <b class="block text-sm">No, puedo dejarla quieta</b>
             <span class="text-[11px] opacity-80">Quiero ganar más interés</span>
           </button>
         </div>
       </div>
     </div>
 
-    ${riskStepHtml}
     ${resultHtml}`;
 
   // Eventos
@@ -595,14 +717,24 @@ export function renderInvWizard(
   el.querySelectorAll('[data-wiz-daily]').forEach((b) => {
     b.onclick = () => onSetDaily(b.dataset.wizDaily === 'true');
   });
-  el.querySelectorAll('[data-wiz-risk]').forEach((b) => {
-    b.onclick = () => onSetRiskPref(b.dataset.wizRisk);
+  el.querySelectorAll('[data-wiz-step]').forEach((b) => {
+    b.onclick = () => {
+      const s = Number(b.dataset.wizStep);
+      if (s === 1) onSetDaily(true);
+      else if (s === 2) {
+        if (daily !== false) onSetDaily(false);
+        onSetRiskPref('bajo');
+      } else if (s === 3) {
+        if (daily !== false) onSetDaily(false);
+        onSetRiskPref('alto');
+      }
+    };
   });
   el.querySelectorAll('[data-wiz-has]').forEach((b) => {
     b.onclick = () => onSetChoice({ hasAccount: b.dataset.wizHas, pickedId: activeOption?.id || null });
   });
   el.querySelectorAll('[data-wiz-pick]').forEach((b) => {
-    b.onclick = () => onSetChoice({ hasAccount: 'yes', pickedId: b.dataset.wizPick });
+    b.onclick = () => onSetChoice({ hasAccount: null, pickedId: b.dataset.wizPick });
   });
 }
 

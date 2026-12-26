@@ -776,9 +776,15 @@ export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
     .filter((x) => x.name && x.tna > 0 && x.tna < 2)
     .sort((a, b) => b.tna - a.tna);
 
-  const mmFunds = buildFunds(mmRaw, mmPrevRaw)
+  const allMmFunds = buildFunds(mmRaw, mmPrevRaw);
+  const mmFunds = allMmFunds
     .filter((f) => f.massive && !isUsdFund(f.raw))
     .sort((a, b) => (b.pat || 0) - (a.pat || 0));
+
+  const mmUsdFunds = allMmFunds
+    .filter((f) => isUsdFund(f.raw) && (f.pat || 0) > 0 && f.tna > 0 && f.tna < 0.25)
+    .sort((a, b) => (b.pat || 0) - (a.pat || 0));
+  const bestMmUsd = mmUsdFunds[0] || null;
 
   // Usar la mediana de los Money Market más grandes para evitar picos puntuales de 1 día
   const topMm = mmFunds.slice(0, 10);
@@ -809,6 +815,7 @@ export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
     bestPf,
     topBanks: banks.slice(0, 5),
     bestMmArs,
+    bestMmUsd,
     updatedAt,
   };
 

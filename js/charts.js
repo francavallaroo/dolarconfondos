@@ -290,7 +290,7 @@ export function renderInvestmentSimChart(
     const d = Math.round((horizon * i) / steps);
     labels.push(d === 0 ? 'Hoy' : `${d}d`);
     const years = d / 365;
-    const months = d / 30;
+    const months = d / (365 / 12);
     const projected = isTna
       ? amount * Math.pow(1 + Math.max(fundAnnualRate, -0.95) / 365, d)
       : amount * Math.pow(1 + Math.max(fundAnnualRate, -0.95), years);

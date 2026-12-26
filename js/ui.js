@@ -734,7 +734,7 @@ export function renderInvestmentSimulator(state, onSelectFund) {
 
   const isMM = fund.category === 'mercadoDinero';
   const years = horizon / 365;
-  const months = horizon / 30;
+  const months = horizon / (365 / 12);
   // Para Money Market, estAnnual es TNA (capitaliza diario); para otros FCIs, es rendimiento anual efectivo pasado (12m)
   const finalAmount = isMM
     ? amount * Math.pow(1 + Math.max(fund.estAnnual, -0.95) / 365, horizon)
@@ -947,12 +947,9 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
     // 2. Caución bursátil ARS (mínimo $5M operados para filtrar puntas raras)
     const cauc = pickBestCaucion(alternatives.caucionesArs, horizon, 5e6);
     if (cauc && cauc.tna > 0) {
-      // Costo de ALyC anualizado típico en caución es bajo (~0.1%-0.2% por colocación de 30d o proporcional)
-      // Para ser transparentes, cobramos la comisión elegida sobre cada colocación de hasta 30 días, tope razonable
-      const rolls = Math.max(1, Math.round(horizon / cauc.plazo));
       const grossFactor = Math.pow(1 + (cauc.tna * cauc.plazo) / 365, horizon / cauc.plazo);
-      // Muchas ALyCs cobran comisión mínima o proporcional al plazo; si usuario elige 0.25%/0.5%, aplicamos una vez por operación si rollover <= 2
-      const feeRatio = alycFee > 0 ? Math.min(alycFee * (horizon <= 35 ? 1 : rolls * 0.5), 0.02) : 0;
+      // Comisión proporcional al tiempo colocado (evita saltos arbitrarios al renovar)
+      const feeRatio = alycFee > 0 ? alycFee * (horizon / 30) : 0;
       const feePesos = amount * feeRatio;
       const finalGross = amount * grossFactor;
       const finalNet = finalGross - feePesos;
@@ -968,7 +965,7 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
         feeTotal: feePesos,
         finalNet,
         gainNet: finalNet - amount,
-        note: 'Es como un "plazo fijo bursátil" garantizado por BYMA. Ojo: si renovás muchas veces, la comisión de la ALyC pesa más.',
+        note: `Es como un "plazo fijo bursátil" garantizado por BYMA. Comisión estimada proporcional al plazo (${feeLabel(alycFee)} cada 30d).`,
       });
     }
 
@@ -981,10 +978,14 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
         amount *
         Math.pow(1 + (pf.tna * 30) / 365, fullMonths) *
         (1 + (pf.tna * remDays) / 365);
+      const noClientNote =
+        pf.tnaNoClientes && Math.abs(pf.tnaNoClientes - pf.tna) > 0.001
+          ? ` (no clientes: ${pct2(pf.tnaNoClientes)} TNA)`
+          : '';
       rows.push({
         id: 'pf',
         name: 'Plazo Fijo bancario',
-        sub: `${pf.name} · TNA ${pct2(pf.tna)}`,
+        sub: `${pf.name} · TNA ${pct2(pf.tna)}${noClientNote}`,
         where: 'Homebanking',
         liq: 'Inmovilizado 30 días',
         risk: 'Bajo',
@@ -997,16 +998,22 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
       });
     }
 
-    // 4. LECAP / BONCAP más cercana al horizonte (si vence antes, solo calcula hasta vencimiento)
+    // 4. LECAP / BONCAP más cercana al horizonte (si vence antes, reinvierte los días restantes a tasa Money Market para comparar al mismo plazo)
     const letra = pickBestLetra(alternatives.letras, horizon);
     if (letra) {
       const maturesEarly = letra.days < horizon;
-      const calcDays = maturesEarly ? letra.days : horizon;
       const holdsToMaturity = letra.days <= horizon + 7;
-      // Si vence dentro del plazo, solo paga comisión de entrada (compra); si vende antes, compra + venta
       const feeCount = holdsToMaturity ? 1 : 2;
       const feePesos = amount * alycFee * feeCount;
-      const finalGross = amount * Math.pow(1 + letra.tea, calcDays / 365);
+      const baseGross = maturesEarly
+        ? amount * Math.pow(1 + letra.tea, letra.days / 365)
+        : amount * Math.pow(1 + letra.tea, horizon / 365);
+      const remDays = maturesEarly ? horizon - letra.days : 0;
+      const reinvestRate = mm && mm.tna > 0 ? mm.tna : 0;
+      const finalGross =
+        remDays > 0
+          ? baseGross * Math.pow(1 + reinvestRate / 365, remDays)
+          : baseGross;
       const finalNet = finalGross - feePesos;
       rows.push({
         id: 'lecap',
@@ -1020,9 +1027,8 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
         feeTotal: feePesos,
         finalNet,
         gainNet: finalNet - amount,
-        calcDays,
         note: maturesEarly
-          ? `Calculado solo hasta su vencimiento (${letra.days}d, tasa fija real). Para los ${horizon - letra.days}d restantes deberías reinvertir a la tasa del momento. Comisión: compra (${feeLabel(alycFee)}).`
+          ? `Vence en ${letra.days}d (tasa fija). Para comparar justo a ${horizon}d, los ${remDays}d restantes se proyectan reinvirtiendo en Money Market (${pct2(reinvestRate)} TNA). Comisión: compra (${feeLabel(alycFee)}).`
           : holdsToMaturity
           ? `Si la mantenés hasta el ${formatShortDate(letra.maturity)}, la tasa es fija. Comisión contada: compra (${feeLabel(alycFee)}).`
           : `Vence en ${letra.days}d (después de tu plazo). Si salís antes, su precio puede subir o bajar. Comisión contada: ida y vuelta.`,
@@ -1057,9 +1063,10 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
     // USD (mínimo US$ 50.000 operados para filtrar puntas raras)
     const caucUsd = pickBestCaucion(alternatives.caucionesUsd, horizon, 50000);
     if (caucUsd && caucUsd.tna > 0) {
-      const feeRatio = alycFee > 0 ? Math.min(alycFee, 0.01) : 0;
+      // Comisión proporcional al tiempo colocado (igual que en ARS)
+      const feeRatio = alycFee > 0 ? alycFee * (horizon / 30) : 0;
       const feeUsd = amount * feeRatio;
-      const finalGross = amount * Math.pow(1 + caucUsd.tna / 365, horizon);
+      const finalGross = amount * Math.pow(1 + (caucUsd.tna * caucUsd.plazo) / 365, horizon / caucUsd.plazo);
       const finalNet = finalGross - feeUsd;
       rows.push({
         id: 'caucion-usd',
@@ -1073,32 +1080,31 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
         feeTotal: feeUsd,
         finalNet,
         gainNet: finalNet - amount,
-        note: 'Colocás tus dólares a tasa fija en la bolsa con garantía de BYMA. En plazos cortos la comisión puede comerse la ganancia.',
+        note: `Colocás tus dólares a tasa fija con garantía de BYMA. Comisión proporcional al plazo (${feeLabel(alycFee)} cada 30d): en USD suele comerse gran parte de la tasa.`,
       });
     }
 
-    const mmUsd = (funds || []).find((f) => f.currency === 'USD' && f.estAnnual > 0);
+    const mmUsdDirect = alternatives.bestMmUsd;
+    const mmUsd =
+      mmUsdDirect ||
+      (funds || []).find((f) => f.currency === 'USD' && f.category === 'mercadoDinero' && f.estAnnual > 0);
     if (mmUsd) {
-      const finalNet =
-        mmUsd.category === 'mercadoDinero'
-          ? amount * Math.pow(1 + mmUsd.estAnnual / 365, horizon)
-          : amount * Math.pow(1 + mmUsd.estAnnual, horizon / 365);
+      const rate = mmUsdDirect ? mmUsdDirect.tna : mmUsd.estAnnual;
+      const manager = mmUsdDirect ? mmUsdDirect.brand || 'FCI USD' : mmUsd.manager;
+      const finalNet = amount * Math.pow(1 + rate / 365, horizon);
       rows.push({
         id: 'fci-usd',
-        name: `${mmUsd.manager} · ${mmUsd.base}`,
-        sub:
-          mmUsd.category === 'mercadoDinero'
-            ? `TNA ${pct2(mmUsd.estAnnual)}`
-            : `Rindió ${pct2(mmUsd.estAnnual)} en 12m`,
+        name: `${manager} · ${mmUsd.base}`,
+        sub: `TNA ${pct2(rate)} · Money Market USD`,
         where: 'App / ALyC / banco',
-        liq: mmUsd.rescue,
-        risk: mmUsd.category === 'mercadoDinero' ? 'Muy bajo' : 'Moderado',
-        riskClass: mmUsd.category === 'mercadoDinero' ? 'badge-em' : 'badge-sky',
+        liq: mmUsdDirect ? 'T+0 / T+1' : mmUsd.rescue,
+        risk: 'Muy bajo',
+        riskClass: 'badge-em',
         needsAlyc: false,
         feeTotal: 0,
         finalNet,
         gainNet: finalNet - amount,
-        note: 'Alternativa simple sin comprar bonos sueltos; revisá si el fondo es de liquidez (T+0/T+1) o renta fija (más variación).',
+        note: 'Liquidez diaria en dólares sin comprar bonos sueltos ni pagar comisiones de ALyC.',
       });
     }
 
@@ -1133,7 +1139,11 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
   if (!isUsd && winner) {
     const winDays = winner.calcDays || horizon;
     const winReal =
-      monthlyInf > 0 ? winner.finalNet / Math.pow(1 + monthlyInf, winDays / 30) : null;
+      monthlyInf > 0 ? winner.finalNet / Math.pow(1 + monthlyInf, winDays / (365 / 12)) : null;
+    const winMonthlyEquiv =
+      amount > 0 && winner.finalNet > 0
+        ? Math.pow(winner.finalNet / amount, (365 / 12) / winDays) - 1
+        : 0;
     const diffVsMm = mmRow ? winner.gainNet - mmRow.gainNet : 0;
     const isShort = horizon <= 30;
     let tip = '';
@@ -1153,6 +1163,7 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
       winReal != null
         ? `<p class="text-xs sm:text-sm mt-1.5 ${winReal >= amount ? 'text-ink-2' : 'text-amber-700 dark:text-amber-400 font-semibold'}">
             En plata de hoy equivale a <b class="num">${fmtMoney(winReal, currency)}</b> (${winReal >= amount ? 'le gana a la inflación' : 'no le gana a la inflación'}).
+            <span class="opacity-80">Equivale a ~${pct2(winMonthlyEquiv)} mensual: conviene en pesos si la inflación y el dólar suben menos que eso.</span>
           </p>`
         : '';
 
@@ -1188,7 +1199,7 @@ export function renderAlternativesComparator(state, { onChangeHorizon, onChangeF
       const rDays = r.calcDays || horizon;
       const rLabel = rDays === 365 ? '1 año' : `${rDays} días`;
       const rReal =
-        monthlyInf > 0 ? r.finalNet / Math.pow(1 + monthlyInf, rDays / 30) : null;
+        monthlyInf > 0 ? r.finalNet / Math.pow(1 + monthlyInf, rDays / (365 / 12)) : null;
       const rBeats = rReal != null && rReal >= amount;
       return `<article class="card p-4 ${isTop ? 'rank-best' : ''}">
         <div class="flex flex-wrap items-start justify-between gap-3">
