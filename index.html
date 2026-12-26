@@ -5,6 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tu plata, bien parada · Dólar e Inversiones en Argentina</title>
   <meta name="description" content="Compará dónde comprar o vender dólares y elegí cómo invertir tus pesos o dólares según tu perfil de riesgo, con datos reales de hoy en Argentina.">
+  <meta name="theme-color" content="#059669">
+  <link rel="canonical" href="https://francavallaroo.github.io/dolarconfondos/">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23059669'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='system-ui,sans-serif' font-size='34' font-weight='800' fill='%23ffffff'%3E%24%3C/text%3E%3C/svg%3E">
+
+  <!-- Open Graph / WhatsApp / X -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="es_AR">
+  <meta property="og:site_name" content="Tu plata, bien parada">
+  <meta property="og:title" content="Tu plata, bien parada · Dólar e Inversiones en Argentina">
+  <meta property="og:description" content="Sin jerga difícil. Compará cotizaciones del dólar en vivo y descubrí qué hacer con tus pesos o dólares según tu perfil de riesgo.">
+  <meta property="og:url" content="https://francavallaroo.github.io/dolarconfondos/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Tu plata, bien parada · Dólar e Inversiones en Argentina">
+  <meta name="twitter:description" content="Compará cotizaciones del dólar en vivo y elegí cómo invertir tus ahorros en Argentina según tu perfil de riesgo.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -71,9 +85,6 @@
 
     <!-- ============ SECCIÓN 1: DÓLAR ============ -->
     <main id="sec-dolar" class="space-y-6">
-      <!-- Asistente interactivo principal (para no abrumar) -->
-      <section id="dolar-wizard" class="card p-5 sm:p-6"></section>
-
       <!-- Arriba: Cotizaciones de referencia y brecha -->
       <section>
         <div id="refs" class="flex gap-2.5 overflow-x-auto no-scrollbar pb-2 mb-4"></div>
@@ -81,6 +92,9 @@
         <div id="warn" class="hidden mb-4 rounded-2xl alert-amber p-4 text-sm" role="alert"></div>
         <section id="brief" class="card p-5" aria-live="polite"></section>
       </section>
+
+      <!-- Asistente / calculadora interactiva (debajo de las cotizaciones) -->
+      <section id="dolar-wizard" class="card p-5 sm:p-6"></section>
 
       <!-- Detalle desplegable: Ranking completo y conversor -->
       <details class="card p-4 sm:p-5">
@@ -279,12 +293,13 @@
           <details class="card px-4 py-3.5"><summary class="flex justify-between items-center font-semibold text-ink">¿Qué es una LECAP o BONCAP y qué pasa si la vendo antes? <span class="chev transition-transform text-mute">⌄</span></summary><p class="text-mute mt-2 text-sm leading-relaxed">Son letras/bonos del Tesoro en pesos a <b>tasa fija</b>. Si la comprás y la mantenés hasta el vencimiento, ya sabés cuánto cobrás. Si necesitás venderla antes, podés hacerlo en el mercado (T+1), pero su precio puede haber subido o bajado.</p></details>
           <details class="card px-4 py-3.5"><summary class="flex justify-between items-center font-semibold text-ink">¿Qué es una ALyC y qué comisiones cobra? <span class="chev transition-transform text-mute">⌄</span></summary><p class="text-mute mt-2 text-sm leading-relaxed">Es un broker regulado por la CNV (como Cocos, Balanz, IOL, PPI o Bull Market) que necesitás para operar dólar MEP, cauciones, LECAPs o bonos. Muchas abren cuenta gratis, pero suelen cobrar entre <b>0% y 0,5% por operación</b> más derechos de mercado (~0,05%–0,1%).</p></details>
           <details class="card px-4 py-3.5"><summary class="flex justify-between items-center font-semibold text-ink">¿Los rendimientos pasados garantizan el futuro? <span class="chev transition-transform text-mute">⌄</span></summary><p class="text-mute mt-2 text-sm leading-relaxed">No. Especialmente en fondos de riesgo moderado y alto, las tasas pueden subir o bajar según cómo se muevan los bonos, la inflación y las acciones. Usá estos números como referencia orientativa.</p></details>
+          <details class="card px-4 py-3.5"><summary class="flex justify-between items-center font-semibold text-ink">¿Cómo es el tema de los impuestos? <span class="chev transition-transform text-mute">⌄</span></summary><p class="text-mute mt-2 text-sm leading-relaxed">En general, para personas humanas en Argentina los plazos fijos en pesos, LECAPs/BONCAPs, bonos soberanos y muchos FCIs en pesos suelen estar exentos o con tratamiento diferencial en Ganancias y Bienes Personales, mientras que ciertas inversiones en el exterior o cripto pueden tributar distinto. La normativa cambia seguido: ante montos relevantes, confirmalo siempre con un contador.</p></details>
         </div>
       </section>
     </main>
 
     <!-- ============ FOOTER ============ -->
-    <footer class="mt-12 text-xs text-mute border-t border-line pt-5 space-y-2">
+    <footer class="mt-12 text-xs text-mute border-t border-line pt-5 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span class="font-semibold text-ink-2">Fuentes en vivo:</span>
@@ -292,9 +307,26 @@
           <a href="https://dolarapi.com" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-em">DolarAPI</a>
           <a href="https://argentinadatos.com" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-em">ArgentinaDatos</a>
           <a href="https://criptoya.com" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-em">CriptoYa</a>
+          <span aria-hidden="true">·</span>
+          <a href="https://github.com/francavallaroo/dolarconfondos" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-em">Código en GitHub</a>
         </div>
         <span id="footer-upd" class="num font-medium"></span>
       </div>
+
+      <details class="card-subtle px-4 py-3">
+        <summary class="flex justify-between items-center font-semibold text-ink-2">
+          <span>Metodología y cómo se calculan los números</span>
+          <span class="chev transition-transform text-mute">⌄</span>
+        </summary>
+        <ul class="mt-2.5 space-y-1.5 leading-relaxed list-disc pl-4">
+          <li><b>Dólar:</b> tomamos referencias de DolarAPI y proveedores en vivo de ComparaDólar (con fallback automático a CriptoYa). Filtramos cotizaciones marcadas como <code>stale</code> o desfasadas y valores atípicos respecto a la mediana.</li>
+          <li><b>TNA y TEA:</b> cuando el fondo es Money Market con capitalización diaria, calculamos la TEA como <code>(1 + TNA / 365)^365 − 1</code>. Para el promedio de billeteras/FCIs Money Market usamos la mediana de los 10 fondos más grandes para evitar picos de un solo día.</li>
+          <li><b>FCIs de renta fija, mixta y variable:</b> los rendimientos a 30 días y 1 año se calculan directamente a partir de la variación del valor de cuotaparte (<code>VCP</code>) histórico, sin usar campos anualizados legacy.</li>
+          <li><b>Comisiones ALyC:</b> en cauciones, LECAPs y bonos CER se descuenta la comisión estimada por operación que elegís en el comparador.</li>
+          <li><b>Inflación y caché:</b> la comparación real proyecta el último dato mensual oficial de ArgentinaDatos. Los datos se guardan temporalmente por 5 minutos en tu navegador para no sobrecargar las APIs (podés forzar actualización con el botón de recarga).</li>
+        </ul>
+      </details>
+
       <p class="leading-relaxed">Información orientativa y educativa, no constituye asesoramiento financiero. Los rendimientos pasados no garantizan los futuros y las cotizaciones cambian durante el día.</p>
     </footer>
 
