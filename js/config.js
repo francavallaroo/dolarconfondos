@@ -21,6 +21,58 @@ export const API = {
   feriados: (year) => `https://api.argentinadatos.com/v1/feriados/${year}`,
 };
 
+/* ---------- Parámetros editables del motor de inversión ----------
+   Montos mínimos en `null` = no verificables automáticamente -> UI muestra "consultar".
+   Actualizá estos valores y su `date` si cambian las condiciones de tu broker/banco. */
+export const INVESTMENT_PARAMS = {
+  maxBusinessDaysAge: 5, // Regla de frescura solo para datos diarios
+  minExtraRatioVsMm: 0.005, // 0,5% neto sobre el tramo invertido para justificar abrir cuenta/ALyC
+  horizonOptions: [30, 90, 180, 365],
+  alycFeeOptions: [0, 0.0025, 0.005],
+  defaultAlycFee: 0.0025,
+  fees: {
+    mm: {
+      value: 0,
+      source: 'Sin comisión de entrada/salida (gastos incluidos en el VCP)',
+      date: '2026-12-26',
+    },
+    pf: {
+      value: 0,
+      source: 'Plazo fijo tradicional sin comisión en homebanking',
+      date: '2026-12-26',
+    },
+    alycDefault: {
+      value: 0.0025, // 0,25% por operación (editable por el usuario)
+      source: 'Estimación típica de referencia (0%–0,5% + derechos de mercado); verificar en tu ALyC',
+      date: '2026-12-26',
+    },
+  },
+  minAmounts: {
+    ARS: {
+      mm: { value: null, source: 'Varía según billetera/FCI', date: null },
+      pf: { value: 1000, source: 'Mínimo habitual BCRA/bancos (puede variar por entidad)', date: '2026-12-26' },
+      caucion: { value: null, source: 'Varía según ALyC', date: null },
+      lecap: { value: null, source: 'Varía según precio del VN y mínimo de la ALyC', date: null },
+      cer: { value: null, source: 'Varía según precio del bono y mínimo de la ALyC', date: null },
+      fci: { value: null, source: 'Varía según administradora/clase', date: null },
+    },
+    USD: {
+      mm: { value: null, source: 'Varía según administradora/clase', date: null },
+      caucion: { value: null, source: 'Varía según ALyC', date: null },
+      fci: { value: null, source: 'Varía según administradora/clase', date: null },
+    },
+  },
+  assumptions: {
+    usdInflationAnnualEst: {
+      value: 0.028,
+      isAssumption: true,
+      label: 'Supuesto: inflación EE.UU. ~2,8% anual',
+      source: 'Supuesto orientativo interno (no proviene de API en vivo)',
+      date: '2026-12-26',
+    },
+  },
+};
+
 export const REF_DOLLARS = [
   ['oficial', 'Oficial'],
   ['blue', 'Blue'],

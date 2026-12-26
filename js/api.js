@@ -210,6 +210,7 @@ function buildFunds(latest, prev) {
       tna,
       tea: Math.pow(1 + tna / 365, 365) - 1,
       pat: num(x.patrimonio),
+      fecha: x.fecha || null,
     });
   }
 
@@ -344,6 +345,9 @@ export async function fetchInflationData({ force = false } = {}) {
     monthlyPct: val,
     fecha: latest.fecha,
     label: formatMonthLabel(latest.fecha),
+    isMonthly: true,
+    source: 'ArgentinaDatos (IPC mensual)',
+    url: API.inflacion,
   };
   setCached('inflacion', payload);
   return { ...payload, fromCache: false, cachedAt: Date.now() };
@@ -658,14 +662,22 @@ const asPct = (v) => {
 
 function normalizeLetras(raw) {
   const list = raw && Array.isArray(raw.letras) ? raw.letras : [];
-  return list
+  const updatedAt = (raw && raw.fechaActualizacion) || null;
+  let excludedCount = 0;
+  const items = list
     .map((x) => {
+      const hasFields = x && x.ticker && x.fechaVencimiento && x.tnaPorcentaje != null;
+      if (!hasFields) {
+        excludedCount++;
+        return null;
+      }
       const tna = asPct(x.tnaPorcentaje);
       const tea = asPct(x.teaPorcentaje);
       const tem = asPct(x.temPorcentaje);
       const days = num(x.diasAlVencimiento);
       const price = num(x.precioArs);
-      if (!x.ticker || !(days > 0) || tna == null || tna <= 0 || tna > 3) {
+      if (tna == null || tna <= 0 || tna > 3 || !/^\d{4}-\d{2}-\d{2}/.test(String(x.fechaVencimiento))) {
+        excludedCount++;
         return null;
       }
       return {
@@ -674,31 +686,40 @@ function normalizeLetras(raw) {
         tna,
         tea: tea != null && tea > 0 ? tea : Math.pow(1 + tna / 365, 365) - 1,
         tem: tem != null ? tem : Math.pow(1 + (tea || tna), 1 / 12) - 1,
-        days: Math.round(days),
-        maturity: x.fechaVencimiento || '',
+        days: days != null && days > 0 ? Math.round(days) : null,
+        maturity: String(x.fechaVencimiento).slice(0, 10),
+        fecha: updatedAt,
       };
     })
     .filter(Boolean)
-    .sort((a, b) => a.days - b.days);
+    .sort((a, b) => a.maturity.localeCompare(b.maturity));
+  return { items, updatedAt, excludedCount };
 }
 
 function normalizeBonosCer(raw) {
   const list = raw && Array.isArray(raw.bonos) ? raw.bonos : [];
+  const updatedAt = (raw && raw.fechaActualizacion) || null;
   const now = Date.now();
-  return list
+  let excludedCount = 0;
+  const excludedOutliers = [];
+  const items = list
     .map((x) => {
-      const ticker = String(x.ticker || '').trim();
-      const tir = asPct(x.tirPorcentaje);
-      const vol = num(x.volumen) || 0;
-      const mat = x.fechaVencimiento || '';
+      const ticker = String((x && x.ticker) || '').trim();
+      const tir = asPct(x && x.tirPorcentaje);
+      const vol = num(x && x.volumen) || 0;
+      const mat = String((x && x.fechaVencimiento) || '').slice(0, 10);
       const matMs = Date.parse(mat);
       const days = Number.isFinite(matMs) ? Math.round((matMs - now) / 864e5) : null;
-      // Filtrar bonos con volumen, en pesos (no *D/*C) y vencimiento futuro razonable
-      if (!ticker || /D$|C$/i.test(ticker) || !(vol > 0) || !(days > 15)) {
+      if (!ticker || /D$|C$/i.test(ticker) || !(vol > 0) || !(days > 0) || tir == null || tir < -0.1) {
+        excludedCount++;
         return null;
       }
-      // X29E7 suele tener tasa nominal implícita en tirPorcentaje; filtrar outliers > 22% real
-      if (tir == null || tir < -0.1 || tir > 0.22) return null;
+      // En LECER muy cortas (ej. X29E7) la TIR real anualizada se distorsiona por rezago CER / plazo corto
+      if (tir > 0.18) {
+        excludedCount++;
+        excludedOutliers.push(`${ticker} (${(tir * 100).toFixed(2)}% TIR real)`);
+        return null;
+      }
       return {
         ticker,
         price: num(x.precioArs),
@@ -706,41 +727,57 @@ function normalizeBonosCer(raw) {
         volume: vol,
         days,
         maturity: mat,
+        fecha: updatedAt,
       };
     })
     .filter(Boolean)
-    .sort((a, b) => a.days - b.days);
+    .sort((a, b) => a.maturity.localeCompare(b.maturity));
+  return { items, updatedAt, excludedCount, excludedOutliers };
 }
 
 function normalizeCauciones(list, maxRate = 3) {
-  if (!Array.isArray(list)) return [];
-  return list
+  if (!Array.isArray(list)) return { items: [], updatedAt: null, excludedCount: 0 };
+  let excludedCount = 0;
+  let updatedAt = null;
+  const items = list
     .map((x) => {
+      if (!x) {
+        excludedCount++;
+        return null;
+      }
       const plazo = num(x.plazo);
       const tasa = asPct(x.tasaActual);
       const monto = num(x.montoContado) || 0;
-      if (!(plazo > 0) || tasa == null || tasa <= 0 || tasa > maxRate) return null;
+      const fAct = x.fechaActualizacion || null;
+      if (fAct && (!updatedAt || fAct > updatedAt)) updatedAt = fAct;
+      if (!(plazo > 0) || tasa == null || tasa <= 0 || tasa > maxRate) {
+        excludedCount++;
+        return null;
+      }
       return {
         plazo: Math.round(plazo),
         tna: tasa,
         monto,
-        fechaOperacion: x.fechaOperacion || '',
-        fechaVencimiento: x.fechaVencimiento || '',
+        fechaOperacion: x.fechaOperacion ? String(x.fechaOperacion).slice(0, 10) : '',
+        fechaVencimiento: x.fechaVencimiento ? String(x.fechaVencimiento).slice(0, 10) : '',
+        fecha: fAct,
       };
     })
     .filter(Boolean)
     .sort((a, b) => a.plazo - b.plazo);
+  return { items, updatedAt, excludedCount };
 }
 
 export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
   if (!force) {
     const hit = getCached('alternatives');
-    if (hit && hit.data) {
+    if (hit && hit.data && hit.data.sources) {
       return { ...hit.data, fromCache: true, cachedAt: hit.ts };
     }
   }
 
-  const [letrasRes, cerRes, caucArsRes, caucUsdRes, pfRes, mmRes, mmPrevRes] =
+  const curYear = Number(arNow().date.slice(0, 4));
+  const [letrasRes, cerRes, caucArsRes, caucUsdRes, pfRes, mmRes, mmPrevRes, holCurRes, holNextRes] =
     await Promise.allSettled([
       getJSON(API.letras),
       getJSON(API.bonosCer),
@@ -749,6 +786,8 @@ export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
       getJSON(API.pf),
       getJSON(API.fciU),
       getJSON(API.fciP),
+      getJSON(API.feriados(curYear)),
+      getJSON(API.feriados(curYear + 1)),
     ]);
 
   const letrasRaw = letrasRes.status === 'fulfilled' ? letrasRes.value : null;
@@ -762,18 +801,38 @@ export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
       ? mmPrevRes.value
       : [];
 
-  const letras = normalizeLetras(letrasRaw);
-  const bonosCer = normalizeBonosCer(cerRaw);
-  const caucionesArs = normalizeCauciones(caucArsRaw, 3);
-  const caucionesUsd = normalizeCauciones(caucUsdRaw, 0.5);
+  const holidays = [
+    ...(holCurRes.status === 'fulfilled' && Array.isArray(holCurRes.value) ? holCurRes.value : []),
+    ...(holNextRes.status === 'fulfilled' && Array.isArray(holNextRes.value) ? holNextRes.value : []),
+  ];
 
+  const letrasNorm = normalizeLetras(letrasRaw);
+  const cerNorm = normalizeBonosCer(cerRaw);
+  const caucArsNorm = normalizeCauciones(caucArsRaw, 3);
+  const caucUsdNorm = normalizeCauciones(caucUsdRaw, 0.5);
+
+  // La API de Plazo Fijo NO devuelve campo de fecha: se preserva fecha: null ("fecha no informada")
+  let pfExcluded = 0;
   const banks = (Array.isArray(pfRaw) ? pfRaw : [])
-    .map((x) => ({
-      name: String(x.entidad || '').trim(),
-      tna: asRate(x.tnaClientes),
-      tnaNoClientes: asRate(x.tnaNoClientes),
-    }))
-    .filter((x) => x.name && x.tna > 0 && x.tna < 2)
+    .map((x) => {
+      if (!x || !x.entidad) {
+        pfExcluded++;
+        return null;
+      }
+      const tna = asRate(x.tnaClientes);
+      if (tna == null || tna <= 0 || tna >= 2) {
+        pfExcluded++;
+        return null;
+      }
+      const rawTnaNo = asRate(x.tnaNoClientes);
+      return {
+        name: String(x.entidad).trim(),
+        tna,
+        tnaNoClientes: rawTnaNo != null && rawTnaNo > 0 && rawTnaNo < 2 ? rawTnaNo : null,
+        fecha: null, // API no informa fecha
+      };
+    })
+    .filter(Boolean)
     .sort((a, b) => b.tna - a.tna);
 
   const allMmFunds = buildFunds(mmRaw, mmPrevRaw);
@@ -785,6 +844,7 @@ export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
     .filter((f) => isUsdFund(f.raw) && (f.pat || 0) > 0 && f.tna > 0 && f.tna < 0.25)
     .sort((a, b) => (b.pat || 0) - (a.pat || 0));
   const bestMmUsd = mmUsdFunds[0] || null;
+  const mmDate = getLatestDate(mmRaw) || null;
 
   // Usar la mediana de los Money Market más grandes para evitar picos puntuales de 1 día
   const topMm = mmFunds.slice(0, 10);
@@ -793,29 +853,86 @@ export async function fetchFixedIncomeAlternatives({ force = false } = {}) {
     topMm.length && mmMedianTna != null
       ? {
           ...topMm[0],
-          base: 'Promedio billeteras y FCI MM',
-          brand: `Ref. mediana (${topMm.length} fondos)`,
+          base: 'Mediana Money Market (grandes fondos)',
+          brand: `Mediana de ${topMm.length} fondos grandes`,
           tna: mmMedianTna,
           tea: Math.pow(1 + mmMedianTna / 365, 365) - 1,
+          fecha: mmDate,
         }
       : null;
   const bestPf = banks[0] || null;
 
   const updatedAt =
-    (letrasRaw && letrasRaw.fechaActualizacion) ||
-    (caucArsRaw && caucArsRaw[0] && caucArsRaw[0].fechaActualizacion) ||
-    (cerRaw && cerRaw.fechaActualizacion) ||
+    letrasNorm.updatedAt ||
+    caucArsNorm.updatedAt ||
+    cerNorm.updatedAt ||
+    mmDate ||
     null;
 
+  const sources = {
+    mm: {
+      name: 'ArgentinaDatos · FCI Money Market',
+      url: API.fciU,
+      date: mmDate,
+      validCount: topMm.length,
+      excludedCount: Math.max(0, mmRaw.length - allMmFunds.length),
+      reason: mmRes.status === 'rejected' ? 'API sin respuesta' : !mmRaw.length ? 'Sin datos' : null,
+    },
+    pf: {
+      name: 'ArgentinaDatos · Tasas Plazo Fijo (BCRA)',
+      url: API.pf,
+      date: null, // Verificado: la API no incluye fecha
+      dateMissing: true,
+      validCount: banks.length,
+      excludedCount: pfExcluded,
+      reason: pfRes.status === 'rejected' ? 'API sin respuesta' : !banks.length ? 'Sin datos válidos' : null,
+    },
+    letras: {
+      name: 'ArgentinaDatos · LECAPs y BONCAPs',
+      url: API.letras,
+      date: letrasNorm.updatedAt,
+      validCount: letrasNorm.items.length,
+      excludedCount: letrasNorm.excludedCount,
+      reason: letrasRes.status === 'rejected' ? 'API sin respuesta' : !letrasNorm.items.length ? 'Sin letras válidas' : null,
+    },
+    bonosCer: {
+      name: 'ArgentinaDatos · Bonos CER',
+      url: API.bonosCer,
+      date: cerNorm.updatedAt,
+      validCount: cerNorm.items.length,
+      excludedCount: cerNorm.excludedCount,
+      excludedOutliers: cerNorm.excludedOutliers,
+      reason: cerRes.status === 'rejected' ? 'API sin respuesta' : !cerNorm.items.length ? 'Sin bonos válidos' : null,
+    },
+    caucionesArs: {
+      name: 'ArgentinaDatos · Cauciones ARS',
+      url: API.caucionesArs,
+      date: caucArsNorm.updatedAt,
+      validCount: caucArsNorm.items.length,
+      excludedCount: caucArsNorm.excludedCount,
+      reason: caucArsRes.status === 'rejected' ? 'API sin respuesta' : !caucArsNorm.items.length ? 'Sin cauciones válidas' : null,
+    },
+    caucionesUsd: {
+      name: 'ArgentinaDatos · Cauciones USD',
+      url: API.caucionesUsd,
+      date: caucUsdNorm.updatedAt,
+      validCount: caucUsdNorm.items.length,
+      excludedCount: caucUsdNorm.excludedCount,
+      reason: caucUsdRes.status === 'rejected' ? 'API sin respuesta' : !caucUsdNorm.items.length ? 'Sin cauciones válidas' : null,
+    },
+  };
+
   const payload = {
-    letras,
-    bonosCer,
-    caucionesArs,
-    caucionesUsd,
+    letras: letrasNorm.items,
+    bonosCer: cerNorm.items,
+    caucionesArs: caucArsNorm.items,
+    caucionesUsd: caucUsdNorm.items,
     bestPf,
     topBanks: banks.slice(0, 5),
     bestMmArs,
     bestMmUsd,
+    holidays,
+    sources,
     updatedAt,
   };
 

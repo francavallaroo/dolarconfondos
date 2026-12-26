@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <title>Pruebas · recommend.js</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #0f172a; }
+    .ok { color: #047857; font-weight: 600; }
+    .fail { color: #b91c1c; font-weight: 600; }
+    li { margin: 0.5rem 0; }
+    #summary { font-size: 1.2rem; font-weight: 800; margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Pruebas de <code>js/recommend.js</code></h1>
+  <div id="summary">Ejecutando...</div>
+  <ul id="list"></ul>
+
+  <script type="module">
+    import { runTests } from './recommend.test.mjs';
+    const results = runTests();
+    const passed = results.filter((r) => r.ok).length;
+    const summary = document.getElementById('summary');
+    summary.textContent = `${passed}/${results.length} pruebas pasaron`;
+    summary.className = passed === results.length ? 'ok' : 'fail';
+    const list = document.getElementById('list');
+    for (const r of results) {
+      const li = document.createElement('li');
+      li.className = r.ok ? 'ok' : 'fail';
+      li.textContent = r.ok ? `PASS — ${r.name}` : `FAIL — ${r.name}: ${r.error}`;
+      list.appendChild(li);
+    }
+  </script>
+</body>
+</html>

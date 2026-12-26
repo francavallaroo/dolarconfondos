@@ -13,10 +13,15 @@ const DEFAULTS = {
   dCalcAmount: 100000,
   dCalcSource: 'best', // 'best' o casa de dólar de referencia
   invCurrency: 'ARS', // 'ARS' | 'USD'
-  invAmountArs: 500000,
+  invAmountArs: 1500000,
   invAmountUsd: 1000,
+  invLiquidMode: 'none', // 'none' | 'partial' | 'all'
+  invLiquidAmountArs: 500000,
+  invLiquidAmountUsd: 200,
   invRisk: 'bajo', // 'bajo' | 'moderado' | 'alto'
+  invHorizonMode: 'days', // 'days' | 'date'
   invHorizon: 90, // 30 | 90 | 180 | 365
+  invTargetDate: '', // 'YYYY-MM-DD' cuando invHorizonMode === 'date'
   invAlycFee: 0.0025, // comisión estimada por operación en ALyC (0.25%)
   invSelectedFundKey: null,
 };

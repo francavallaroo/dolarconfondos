@@ -55,24 +55,34 @@ const state = {
   },
   inv: {
     currency: prefs.invCurrency === 'USD' ? 'USD' : 'ARS',
-    amountArs: prefs.invAmountArs || 500000,
+    amountArs: prefs.invAmountArs || 1500000,
     amountUsd: prefs.invAmountUsd || 1000,
+    liquidMode: ['none', 'partial', 'all'].includes(prefs.invLiquidMode)
+      ? prefs.invLiquidMode
+      : 'none',
+    liquidAmountArs: Number.isFinite(prefs.invLiquidAmountArs)
+      ? prefs.invLiquidAmountArs
+      : 500000,
+    liquidAmountUsd: Number.isFinite(prefs.invLiquidAmountUsd)
+      ? prefs.invLiquidAmountUsd
+      : 200,
     risk: ['bajo', 'moderado', 'alto'].includes(prefs.invRisk)
       ? prefs.invRisk
       : 'bajo',
+    horizonMode: prefs.invHorizonMode === 'date' ? 'date' : 'days',
     horizon: [30, 90, 180, 365].includes(prefs.invHorizon)
       ? prefs.invHorizon
       : 90,
+    targetDate: prefs.invTargetDate || '',
     alycFee: [0, 0.0025, 0.005].includes(prefs.invAlycFee)
       ? prefs.invAlycFee
       : 0.0025,
     inflation: null,
+    inflationFailed: false,
     alternatives: null,
     funds: [],
     selectedKey: prefs.invSelectedFundKey || null,
     wizard: {
-      daily: null,
-      riskPref: null,
       hasAccount: null,
       pickedId: null,
     },
@@ -157,32 +167,12 @@ function renderDWiz(restoreFocus = false) {
   }
 }
 
-function renderIWiz(restoreFocus = false) {
+function renderIWiz(restoreFocusId = null) {
   renderInvWizard(state, {
     onSetCurrency: (currency) => {
-      state.inv.wizard.daily = null;
-      state.inv.wizard.riskPref = null;
       state.inv.wizard.hasAccount = null;
       state.inv.wizard.pickedId = null;
       handleSelectCurrency(currency);
-      renderIWiz();
-    },
-    onSetDaily: (daily) => {
-      state.inv.wizard.daily = daily;
-      state.inv.wizard.riskPref = daily ? 'bajo' : state.inv.wizard.riskPref;
-      state.inv.wizard.hasAccount = null;
-      state.inv.wizard.pickedId = null;
-      state.inv.horizon = daily ? 30 : 90;
-      savePrefs({ invHorizon: state.inv.horizon });
-      renderComparator();
-      renderInvestmentSimulator(state, handleSelectFund);
-      renderIWiz();
-    },
-    onSetRiskPref: (riskPref) => {
-      state.inv.wizard.riskPref = riskPref;
-      state.inv.wizard.hasAccount = null;
-      state.inv.wizard.pickedId = null;
-      handleSelectRisk(riskPref === 'alto' ? 'moderado' : 'bajo');
       renderIWiz();
     },
     onSetAmount: (n) => {
@@ -197,7 +187,39 @@ function renderIWiz(restoreFocus = false) {
       renderInvestmentStep1And2(state);
       renderComparator();
       renderInvestmentSimulator(state, handleSelectFund);
-      renderIWiz(true);
+      renderIWiz('wiz-inv-amount');
+    },
+    onSetLiquidMode: (liquidMode) => {
+      state.inv.liquidMode = liquidMode;
+      state.inv.wizard.hasAccount = null;
+      savePrefs({ invLiquidMode: liquidMode });
+      renderComparator();
+      renderIWiz();
+    },
+    onSetLiquidAmount: (n) => {
+      if (state.inv.currency === 'USD') {
+        state.inv.liquidAmountUsd = n;
+        savePrefs({ invLiquidAmountUsd: n });
+      } else {
+        state.inv.liquidAmountArs = n;
+        savePrefs({ invLiquidAmountArs: n });
+      }
+      renderComparator();
+      renderIWiz('wiz-liq-amount');
+    },
+    onSetHorizon: ({ mode, days, targetDate }) => {
+      state.inv.horizonMode = mode === 'date' ? 'date' : 'days';
+      state.inv.horizon = days || state.inv.horizon;
+      state.inv.targetDate = targetDate || '';
+      state.inv.wizard.hasAccount = null;
+      savePrefs({
+        invHorizonMode: state.inv.horizonMode,
+        invHorizon: state.inv.horizon,
+        invTargetDate: state.inv.targetDate,
+      });
+      renderComparator();
+      renderInvestmentSimulator(state, handleSelectFund);
+      renderIWiz();
     },
     onSetChoice: ({ hasAccount, pickedId }) => {
       state.inv.wizard.hasAccount = hasAccount;
@@ -205,8 +227,8 @@ function renderIWiz(restoreFocus = false) {
       renderIWiz();
     },
   });
-  if (restoreFocus) {
-    const inp = $('wiz-inv-amount');
+  if (restoreFocusId) {
+    const inp = $(restoreFocusId);
     if (inp) {
       inp.focus();
       const len = inp.value.length;
@@ -260,8 +282,10 @@ async function loadDollar({ force = false } = {}) {
 function renderComparator() {
   renderAlternativesComparator(state, {
     onChangeHorizon: (days) => {
+      state.inv.horizonMode = 'days';
       state.inv.horizon = days;
-      savePrefs({ invHorizon: days });
+      state.inv.targetDate = '';
+      savePrefs({ invHorizonMode: 'days', invHorizon: days, invTargetDate: '' });
       renderComparator();
       renderIWiz();
       renderInvestmentSimulator(state, handleSelectFund);
@@ -300,6 +324,7 @@ async function loadInflation({ force = false } = {}) {
   try {
     const data = await fetchInflationData({ force });
     state.inv.inflation = data;
+    state.inv.inflationFailed = false;
     renderInvestmentStep1And2(state);
     renderComparator();
     renderIWiz();
@@ -308,7 +333,10 @@ async function loadInflation({ force = false } = {}) {
     }
   } catch {
     state.inv.inflation = null;
+    state.inv.inflationFailed = true;
     renderInvestmentStep1And2(state);
+    renderComparator();
+    renderIWiz();
   }
 }
 
@@ -502,22 +530,26 @@ function initEvents() {
     renderInvestmentSimulator(state, handleSelectFund);
   };
 
-  // Chips de "¿Cuándo vas a necesitar esta plata?" (sin race condition)
+  // Chips de "¿Cuándo vas a necesitar esta plata?" (mismo estado que asistente y comparador)
   const PLAZOS = {
-    corto: ['bajo', 30, 'Te conviene riesgo muy bajo (liquidez inmediata o caución corta): no hay tiempo para recuperarte de una caída.'],
-    medio: ['bajo', 180, 'Compará entre Money Market, Plazo Fijo y LECAP al vencimiento. El riesgo moderado puede rendir más, pero también bajar si necesitás la plata antes.'],
-    largo: ['moderado', 365, 'Podés mirar los tres niveles y considerar bonos CER o fondos moderados/altos si tolerás variaciones en el camino.'],
+    corto: ['bajo', 30, 'all', 'Te conviene liquidez inmediata: no hay tiempo para recuperarte de una caída.'],
+    medio: ['bajo', 180, 'none', 'Compará entre Money Market, Plazo Fijo y LECAP al mismo plazo.'],
+    largo: ['moderado', 365, 'none', 'Podés mirar los tres niveles y considerar alternativas con riesgo si tolerás variaciones.'],
   };
   const plazoBtns = document.querySelectorAll('[data-plazo]');
   plazoBtns.forEach((btn) => {
     btn.onclick = () => {
-      const [risk, days, msg] = PLAZOS[btn.dataset.plazo] || PLAZOS.corto;
+      const [risk, days, liqMode, msg] = PLAZOS[btn.dataset.plazo] || PLAZOS.corto;
       plazoBtns.forEach((x) => x.classList.toggle('is-active', x === btn));
       if ($('plazo-msg')) $('plazo-msg').textContent = msg;
+      state.inv.horizonMode = 'days';
       state.inv.horizon = days;
-      savePrefs({ invHorizon: days });
+      state.inv.targetDate = '';
+      state.inv.liquidMode = liqMode;
+      savePrefs({ invHorizonMode: 'days', invHorizon: days, invTargetDate: '', invLiquidMode: liqMode });
       handleSelectRisk(risk);
       renderComparator();
+      renderIWiz();
       renderInvestmentSimulator(state, handleSelectFund);
     };
   });
